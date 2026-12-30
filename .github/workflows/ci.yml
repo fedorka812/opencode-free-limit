@@ -17,7 +17,7 @@ jobs:
           python3 - <<'PY'
           import json, pathlib, sys
           bad = False
-          for name in ("package.json", "settings.example.json"):
+          for name in ("package.json", "settings.example.json", "locales/en.json", "locales/ru.json"):
               p = pathlib.Path(name)
               try:
                   json.loads(p.read_text(encoding="utf-8"))
@@ -25,6 +25,21 @@ jobs:
               except Exception as e:
                   bad = True
                   print(f"FAIL {name}: {e}")
+          # locale catalogs must stay in sync (same keys, same {{placeholders}})
+          import re
+          en = json.loads(pathlib.Path("locales/en.json").read_text(encoding="utf-8"))
+          ru = json.loads(pathlib.Path("locales/ru.json").read_text(encoding="utf-8"))
+          if set(en) != set(ru):
+              print("locale keys differ:", sorted(set(en) ^ set(ru))); bad = True
+          for k in set(en) & set(ru):
+              if sorted(re.findall(r"\{\{(\w+)\}\}", en[k])) != sorted(re.findall(r"\{\{(\w+)\}\}", ru[k])):
+                  print("placeholder mismatch:", k); bad = True
+          srcs = "\n".join(pathlib.Path(f).read_text(encoding="utf-8") for f in ("index.ts", "init.ts"))
+          used = set(re.findall(r'T\("([A-Za-z0-9_.]+)"', srcs))
+          missing = sorted(k for k in used if k not in en)
+          if missing:
+              print("T() keys missing in locales/en.json:", missing); bad = True
+          print(f"locales OK: {len(en)} keys, {len(used)} used in GUI")
           sys.exit(1 if bad else 0)
           PY
 
@@ -37,7 +52,7 @@ jobs:
           for n in need:
               if n not in toml:
                   print("manifest missing:", n); sys.exit(1)
-          for f in ("index.ts", "init.ts", "plugin.toml", "scripts/toggle.ps1"):
+          for f in ("index.ts", "init.ts", "tui.tsx", "plugin.toml", "locales/en.json", "locales/ru.json", "scripts/toggle.ps1"):
               if not pathlib.Path(f).exists():
                   print("missing file:", f); sys.exit(1)
           print("manifest OK")
@@ -67,8 +82,8 @@ jobs:
         run: |
           bun -e '
             import { readFileSync } from "node:fs";
-            const t = new Bun.Transpiler({ loader: "ts" });
-            for (const p of ["index.ts", "init.ts"]) {
+            for (const [p, loader] of [["index.ts", "ts"], ["init.ts", "ts"], ["tui.tsx", "tsx"]]) {
+              const t = new Bun.Transpiler({ loader });
               t.transformSync(readFileSync(p, "utf8"));
               console.log("TRANSPILE OK", p);
             }

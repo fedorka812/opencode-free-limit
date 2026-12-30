@@ -5,6 +5,8 @@
     "third@example.com"
   ],
   "skipCredentials": [],
+  "singleChat": true,
+  "cooldownMinutes": 480,
   "handoffBudgetChars": 24000,
   "includeGitStatus": true,
   "maxAutoResetChain": 3

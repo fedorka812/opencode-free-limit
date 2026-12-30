@@ -24,6 +24,7 @@ if ((Test-Path $Target) -and ((Resolve-Path $Target).Path -ieq $src)) {
 $files = @(
     'index.ts',
     'init.ts',
+    'tui.tsx',
     'plugin.toml',
     'package.json',
     'settings.example.json',
@@ -32,7 +33,7 @@ $files = @(
     'CHANGELOG.md',
     'LICENSE'
 )
-$dirs = @('scripts', 'assets')
+$dirs = @('scripts', 'assets', 'locales')
 
 New-Item -ItemType Directory -Force -Path $Target | Out-Null
 foreach ($f in $files) {
@@ -50,6 +51,6 @@ foreach ($d in $dirs) {
 }
 
 Write-Host "Installed to: $Target" -ForegroundColor Green
-Write-Host 'Code files updated; settings.json, auto-reset.json and reset-limit.log were left untouched.'
+Write-Host 'Code files updated; settings.json, auto-reset.json, state.json and reset-limit.log were left untouched.'
 Write-Host 'Next: restart OpenCode Desktop if needed, confirm the trust prompt, sign in to 2+ OpenCode accounts.'
 Write-Host 'Later you can disable the plugin completely with .\scripts\toggle.ps1 -Off (enable back with -On).'

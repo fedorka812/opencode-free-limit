@@ -1,7 +1,7 @@
 {
   "name": "opencode-free-limit",
-  "version": "2.2.0",
-  "description": "OpenCode Desktop plugin: switch OpenCode accounts on free-model limit, hand over a compact fixed-size brief in a continuation chat, add accounts and auto-reset.",
+  "version": "2.3.0",
+  "description": "OpenCode Desktop plugin: continue in the same chat on a free-model limit (account rotation + fresh session affinity), cooldown tracker, smart handoff brief, context indicator, EN/RU UI and TUI commands.",
   "type": "module",
   "license": "MIT",
   "author": "fedorka812",
@@ -21,12 +21,16 @@
     "free-limit",
     "account-switcher",
     "auto-reset",
+    "same-chat",
+    "tui",
     "typescript"
   ],
   "files": [
     "index.ts",
     "init.ts",
+    "tui.tsx",
     "plugin.toml",
+    "locales",
     "settings.example.json",
     "README.md",
     "README.ru.md",
@@ -37,6 +41,7 @@
   ],
   "exports": {
     ".": "./index.ts",
+    "./tui": "./tui.tsx",
     "./gui-experimental": "./plugin.toml"
   },
   "scripts": {

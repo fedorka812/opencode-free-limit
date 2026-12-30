@@ -1,23 +1,27 @@
 import { Plugin } from "@opencode/plugin"
 import { Rpc } from "@opencode/plugin/rpc"
 import { execFileSync } from "node:child_process"
-import { appendFileSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
+import { appendFileSync, copyFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
-// OpenCode Free Unlimited — server half (same folder as init.ts / plugin.toml).
+// OpenCode Free Unlimited — server half (same folder as init.ts / tui.tsx / plugin.toml).
 //
 // What it does
-//   /reset-limit [text]  switches the active OpenCode credential to the next valid oauth account,
-//                        waits for the model catalog to settle, creates a continuation chat with a
-//                        compact handoff brief (smart handoff, bounded in size) and sends the user's
-//                        text there. The old chat is left untouched: any new item wakes its stuck
-//                        runner and shows the free-limit error again.
+//   same-chat mode      when the free limit fires, the plugin marks the account as cooling, switches to
+//                        the next preferred account, gives the chat a fresh native session affinity
+//                        (the gateway limit is tied to x-opencode-session / x-session-affinity) and
+//                        retries the request right in the same chat. If that fails after a few attempts
+//                        it falls back to the continuation chat below.
+//   /reset-limit [text] manual reset: same-chat continuation when `singleChat` is on (default), or a
+//                        continuation chat with a compact handoff brief (smart handoff, bounded size)
+//                        when `singleChat` is off. Also keeps the old flow as automatic fallback.
 //   auto-reset           a retry hook watches for provider.free-limit on the opencode provider and runs
-//                        the same flow automatically (toggle in auto-reset.json / GUI).
-//   RPC opencode-free-limit — used by the GUI half:
-//                        accounts, status, setAutoReset, reset, addAccount, waitAccount, disable.
+//                        the flow automatically (toggle in auto-reset.json / GUI).
+//   RPC opencode-free-limit — used by the GUI/TUI halves:
+//                        accounts, status, setAutoReset, reset, rotate, brief, context, addAccount,
+//                        waitAccount, disable, getSettings, setSettings.
 //
 // Everything is local: plugin API + the local OpenCode service HTTP API (Basic auth from service.json).
 
@@ -25,9 +29,14 @@ const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
 const LOG_PATH = join(PLUGIN_DIR, "reset-limit.log")
 const AUTO_FILE = join(PLUGIN_DIR, "auto-reset.json")
 const SETTINGS_FILE = join(PLUGIN_DIR, "settings.json")
+const STATE_FILE = join(PLUGIN_DIR, "state.json")
+const BRIEF_FILE = join(PLUGIN_DIR, "last-handoff.md")
 const HANDOFF_BUDGET_DEFAULT = 24000
 const HANDOFF_BUDGET_MIN = 4000
 const HANDOFF_BUDGET_MAX = 110000
+const COOLDOWN_DEFAULT_MINUTES = 480
+const COOLDOWN_MAX_MINUTES = 1440
+const SAME_CHAT_MAX_RETRIES = 3
 const PROXY_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
 
 type PluginSettings = {
@@ -39,6 +48,10 @@ type PluginSettings = {
   handoffBudgetChars?: number
   /** Include `git status` + `git diff --stat` of the session directory into the brief. Default true. */
   includeGitStatus?: boolean
+  /** Continue in the same chat on a free limit: rotate the account, fresh session affinity, retry. Default true. */
+  singleChat?: boolean
+  /** Heuristic account cooldown after a free limit, minutes (gateway does not report the real reset). Default 480, 0 = off. */
+  cooldownMinutes?: number
   /** Legacy (v2.0–2.1) transcript cap; kept only for backwards compatibility. */
   maxTranscriptChars?: number
   /** How many automatic resets may chain from one chat (defaults to the number of accounts). */
@@ -51,9 +64,165 @@ type PublicSettings = {
   maxAutoResetChain: number
   accountOrder: string[]
   skipCredentials: string[]
+  singleChat: boolean
+  cooldownMinutes: number
 }
 
 const HANDOFF_BUDGET_CHOICES = [12000, 24000, 48000]
+
+// ---- runtime state (state.json): account cooldowns + per-chat session affinity overrides ----------
+
+type CooldownEntry = { limitedAt: number; until: number; fails: number }
+type AffinityEntry = { affinity: string; createdAt: number; account?: string; rotations: number }
+type RuntimeState = {
+  cooldowns?: Record<string, CooldownEntry>
+  affinity?: Record<string, AffinityEntry>
+}
+
+function readState(): RuntimeState {
+  try {
+    if (!existsSync(STATE_FILE)) return {}
+    const j = JSON.parse(readFileSync(STATE_FILE, "utf8"))
+    return j && typeof j === "object" ? (j as RuntimeState) : {}
+  } catch (e) {
+    log("state.json read failed", String(e))
+    return {}
+  }
+}
+
+function writeState(state: RuntimeState) {
+  try {
+    writeFileSync(STATE_FILE, JSON.stringify(state, null, 2) + "\n", "utf8")
+  } catch (e) {
+    log("state.json write failed", String(e))
+  }
+}
+
+function cooldownMs(settings: PluginSettings): number {
+  const minutes = Number(settings.cooldownMinutes)
+  if (Number.isFinite(minutes) && minutes >= 0) return Math.min(COOLDOWN_MAX_MINUTES, Math.round(minutes)) * 60_000
+  return COOLDOWN_DEFAULT_MINUTES * 60_000
+}
+
+/** Record that `label` just hit the free limit. Does not trust gateway retryAfterMs (it is jittered). */
+function markAccountLimited(label: string, settings: PluginSettings): CooldownEntry | null {
+  if (!label) return null
+  const ms = cooldownMs(settings)
+  const now = Date.now()
+  const st = readState()
+  const cooldowns = st.cooldowns && typeof st.cooldowns === "object" ? st.cooldowns : {}
+  const prev = cooldowns[label]
+  const entry: CooldownEntry = {
+    limitedAt: now,
+    until: ms > 0 ? now + ms : 0,
+    fails: Math.max(0, Number(prev?.fails) || 0) + 1,
+  }
+  // Drop expired entries so the file does not grow forever.
+  for (const key of Object.keys(cooldowns)) {
+    const e = cooldowns[key]
+    if (!e || (e.until && e.until <= now && key !== label)) delete cooldowns[key]
+  }
+  cooldowns[label] = entry
+  writeState({ ...st, cooldowns })
+  return entry
+}
+
+function clearAccountCooldown(label: string) {
+  if (!label) return
+  const st = readState()
+  if (!st.cooldowns || !st.cooldowns[label]) return
+  const cooldowns = { ...st.cooldowns }
+  delete cooldowns[label]
+  writeState({ ...st, cooldowns })
+}
+
+function cooldownInfo(label: string, now = Date.now()) {
+  const entry = readState().cooldowns?.[label]
+  const until = Math.max(0, Number(entry?.until) || 0)
+  const cooling = until > now
+  return {
+    cooling,
+    cooldownUntil: cooling ? until : 0,
+    cooldownLeftMin: cooling ? Math.max(1, Math.ceil((until - now) / 60_000)) : 0,
+    fails: Math.max(0, Number(entry?.fails) || 0),
+  }
+}
+
+// Native OpenCode session-ID format (packages/schema/src/identifier.ts, descending):
+// "ses_" + 12 hex chars of ~(ms * 0x1000 + counter) + 14 base62 random chars. The gateway accepts
+// only native-format values in the affinity headers (a random `ses_...` string gets 429 free-limit).
+let idLastTime = 0
+let idCounter = 0
+const ID_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+function newNativeAffinity(now = Date.now()): string {
+  if (now > idLastTime) {
+    idLastTime = now
+    idCounter = 0
+  }
+  if (idCounter === 0xfff) {
+    idLastTime++
+    idCounter = 0
+  }
+  idCounter++
+  const current = BigInt(idLastTime) * 0x1000n + BigInt(idCounter)
+  const value = ~current
+  let time = ""
+  for (let i = 0; i < 6; i++) {
+    time += Number((value >> BigInt(40 - 8 * i)) & 0xffn).toString(16).padStart(2, "0")
+  }
+  const bytes = new Uint8Array(14)
+  if (typeof globalThis.crypto?.getRandomValues === "function") globalThis.crypto.getRandomValues(bytes)
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256)
+  let tail = ""
+  for (let i = 0; i < bytes.length; i++) tail += ID_CHARS[bytes[i] % 62]
+  return "ses_" + time + tail
+}
+
+function pruneAffinity(affinity: Record<string, AffinityEntry>, now = Date.now()): Record<string, AffinityEntry> {
+  const entries = Object.entries(affinity)
+    .filter(([, v]) => v && typeof v.affinity === "string" && v.affinity)
+    .sort((a, b) => (Number(b[1].createdAt) || 0) - (Number(a[1].createdAt) || 0))
+    .slice(0, 300)
+  const out: Record<string, AffinityEntry> = {}
+  const maxAge = 30 * 24 * 3600_000
+  for (const [key, value] of entries) {
+    if (value.createdAt && now - value.createdAt > maxAge) continue
+    out[key] = value
+  }
+  return out
+}
+
+/** Give a chat a fresh native session affinity so the gateway treats it as a new session. */
+async function refreshSessionAffinity(
+  ctx: any,
+  sessionID: string,
+  account?: string,
+): Promise<{ key: string; affinity: string } | null> {
+  let info: any = null
+  try {
+    info = await ctx.session.get({ sessionID })
+  } catch (e) {
+    log("refreshSessionAffinity: session.get failed", String(e))
+  }
+  if (!info) return null
+  // Keyed by the ORIGINAL affinity value (parentID ?? fork.sessionID ?? id): children and forks of
+  // this chat carry the same original affinity in their headers, so they get the override too.
+  const key = String(info.parentID ?? info.fork?.sessionID ?? info.id ?? sessionID)
+  const st = readState()
+  const affinity = st.affinity && typeof st.affinity === "object" ? { ...st.affinity } : {}
+  const prev = affinity[key]
+  const fresh = newNativeAffinity()
+  affinity[key] = {
+    affinity: fresh,
+    createdAt: Date.now(),
+    account: account ?? prev?.account ?? "",
+    rotations: (Number(prev?.rotations) || 0) + 1,
+  }
+  writeState({ ...st, affinity: pruneAffinity(affinity) })
+  log("session affinity refreshed", { key, affinity: fresh, account: account ?? "" })
+  return { key, affinity: fresh }
+}
 
 type Cred = {
   id: string
@@ -223,15 +392,24 @@ function readAutoReset(): boolean {
 
 function effectiveSettings(s: PluginSettings): PublicSettings {
   const budget = Number(s.handoffBudgetChars)
+  const cooldown = Number(s.cooldownMinutes)
   return {
     handoffBudgetChars:
       Number.isFinite(budget) && budget >= HANDOFF_BUDGET_MIN && budget <= HANDOFF_BUDGET_MAX
         ? Math.round(budget)
         : HANDOFF_BUDGET_DEFAULT,
     includeGitStatus: s.includeGitStatus !== false,
-    maxAutoResetChain: Math.max(1, Math.round(Number(s.maxAutoResetChain) || 0)) || 0,
+    maxAutoResetChain:
+      Number.isFinite(Number(s.maxAutoResetChain)) && Number(s.maxAutoResetChain) > 0
+        ? Math.min(50, Math.round(Number(s.maxAutoResetChain)))
+        : 0,
     accountOrder: Array.isArray(s.accountOrder) ? s.accountOrder.map(String) : [],
     skipCredentials: Array.isArray(s.skipCredentials) ? s.skipCredentials.map(String) : [],
+    singleChat: s.singleChat !== false,
+    cooldownMinutes:
+      Number.isFinite(cooldown) && cooldown >= 0
+        ? Math.min(COOLDOWN_MAX_MINUTES, Math.round(cooldown))
+        : COOLDOWN_DEFAULT_MINUTES,
   }
 }
 
@@ -250,6 +428,8 @@ function writeSettingsPatch(patch: Partial<PluginSettings>): PluginSettings {
   const order = [
     "accountOrder",
     "skipCredentials",
+    "singleChat",
+    "cooldownMinutes",
     "handoffBudgetChars",
     "includeGitStatus",
     "maxAutoResetChain",
@@ -317,30 +497,80 @@ function accountList(creds: Cred[], settings: PluginSettings): Cred[] {
   })
 }
 
-async function accountsInfo(): Promise<{ active: string; accounts: { label: string; id: string; active: boolean }[] }> {
+type AccountInfo = {
+  label: string
+  id: string
+  active: boolean
+  cooling: boolean
+  cooldownUntil: number
+  cooldownLeftMin: number
+  fails: number
+}
+
+async function accountsInfo(): Promise<{ active: string; accounts: AccountInfo[] }> {
   const creds = (await listCreds()).filter((c) => c.integrationID === "opencode")
   const active = creds.find((c) => c.active)
   const activeAcc = active ? accountKey(active) : ""
-  const accounts = accountList(creds, readSettings()).map((a) => ({
-    label: accountLabel(a),
-    id: a.id,
-    active: accountKey(a) === activeAcc,
-  }))
+  const now = Date.now()
+  const accounts = accountList(creds, readSettings()).map((a) => {
+    const label = accountLabel(a)
+    return {
+      label,
+      id: a.id,
+      active: accountKey(a) === activeAcc,
+      ...cooldownInfo(label, now),
+    }
+  })
   return { active: active ? accountLabel(active) : "", accounts }
 }
 
-async function rotateAccount(ctx: any): Promise<{ label?: string; id?: string; switched: boolean }> {
+/** Currently active OpenCode account (label is what the cooldown tracker and UI use as key). */
+async function activeAccount(): Promise<{ label: string; id: string; key: string } | null> {
   try {
     const creds = (await listCreds()).filter((c) => c.integrationID === "opencode")
-    const accounts = accountList(creds, readSettings())
+    const active = creds.find((c) => c.active)
+    if (!active) return null
+    return { label: accountLabel(active), id: active.id, key: accountKey(active) }
+  } catch (e) {
+    log("activeAccount failed", String(e))
+    return null
+  }
+}
+
+// Rotate to the next account preferring ones whose heuristic cooldown has passed.
+// If every account is cooling, pick the one whose cooldown ends soonest (least recently limited).
+async function rotateAccount(ctx: any): Promise<{ label?: string; id?: string; switched: boolean }> {
+  try {
+    const settings = readSettings()
+    const creds = (await listCreds()).filter((c) => c.integrationID === "opencode")
+    const accounts = accountList(creds, settings)
     if (accounts.length === 0) return { switched: false }
 
     const active = creds.find((c) => c.active)
     const activeAcc = active ? accountKey(active) : ""
+
+    const now = Date.now()
     const idx = accounts.findIndex((c) => accountKey(c) === activeAcc)
-    const next = accounts[(idx + 1) % accounts.length]
+    // candidates in rotation order, starting right after the active account (active goes last)
+    const cands: Cred[] = []
+    if (idx < 0) cands.push(...accounts)
+    else for (let k = 1; k <= accounts.length; k++) cands.push(accounts[(idx + k) % accounts.length])
+
+    const infoFor = (c: Cred) => cooldownInfo(accountLabel(c), now)
+    let next = cands.find((c) => !infoFor(c).cooling)
+    if (!next) {
+      // all cooling: prefer a non-active account, then the earliest cooldown end
+      const pool = cands.filter((c) => accountKey(c) !== activeAcc)
+      const sorted = (pool.length ? pool : cands).slice().sort((a, b) => {
+        const ua = infoFor(a).cooldownUntil || Number.MAX_SAFE_INTEGER
+        const ub = infoFor(b).cooldownUntil || Number.MAX_SAFE_INTEGER
+        return ua - ub
+      })
+      next = sorted[0]
+      if (next) log("rotate: all accounts cooling, picking earliest cooldown end", accountLabel(next), infoFor(next).cooldownUntil)
+    }
     if (!next) return { switched: false }
-    if (next.active) {
+    if (accountKey(next) === activeAcc || next.active) {
       log("rotate: already active", accountLabel(next), next.id)
       return { label: accountLabel(next), id: next.id, switched: false }
     }
@@ -777,13 +1007,100 @@ type ResetResult = {
   account?: string
   handoffChars?: number
   handoffTokens?: number
+  sameChat?: boolean
+  mode?: "same" | "new"
   error?: string
 }
 
-async function performReset(
-  ctx: any,
-  opts: { sessionID: string; userText: string; delivery?: string; auto?: boolean },
-): Promise<ResetResult> {
+type ResetOptions = {
+  sessionID: string
+  userText: string
+  delivery?: string
+  auto?: boolean
+}
+
+const SAME_CHAT_WAKE_TEXT = "Продолжай с того места, где мы остановились."
+const SAME_CHAT_WAKE_DESC = "OpenCode Free: лимит сброшен — продолжаем в этом же чате"
+
+// Send a synthetic (non-user-typed) message to wake a chat. The model reads it as user input; the
+// transcript shows the short description instead of the text. Starts the agent unless resume=false.
+async function wakeSession(ctx: any, sessionID: string, text: string, description: string): Promise<boolean> {
+  try {
+    const r = await serverJson("POST", `/api/session/${encodeURIComponent(sessionID)}/synthetic`, {
+      text,
+      description,
+      delivery: "steer",
+    })
+    if (!r.ok) {
+      log("wakeSession: synthetic failed", r.status)
+      return false
+    }
+    return true
+  } catch (e) {
+    log("wakeSession failed", String(e))
+    return false
+  }
+}
+
+// Same-chat reset: rotate the account, give this chat a fresh gateway session affinity and let the
+// agent continue in the same chat (no new chat, no handoff brief needed).
+async function performSameChatReset(ctx: any, opts: ResetOptions): Promise<ResetResult> {
+  const sessionID = opts.sessionID
+  const userText = opts.userText
+  const delivery = opts.delivery ?? "steer"
+  if (!sessionID) return { ok: false, error: "no sessionID" }
+  let info: any = null
+  try {
+    info = await ctx.session.get({ sessionID })
+  } catch (e) {
+    log("same-chat: get session failed", String(e))
+  }
+  if (!info) return { ok: false, error: "session not found" }
+
+  const rotated = await rotateAccount(ctx)
+  if (!rotated.label && !rotated.id) return { ok: false, error: "no accounts to rotate" }
+  const account = rotated.label ?? ""
+  if (rotated.switched) await sleep(2500) // let the model catalog settle after credential.activate
+
+  const aff = await refreshSessionAffinity(ctx, sessionID, account)
+  log(opts.auto ? "same-chat auto-reset" : "same-chat reset", {
+    sessionID,
+    rotated,
+    affinity: aff?.affinity ?? "",
+  })
+
+  let woke = false
+  try {
+    if (userText) {
+      await ctx.session.prompt({
+        sessionID,
+        text: userText,
+        delivery,
+        metadata: { "opencode-free-limit": { kind: "continue" } },
+      })
+      woke = true
+    } else {
+      woke = await wakeSession(ctx, sessionID, SAME_CHAT_WAKE_TEXT, SAME_CHAT_WAKE_DESC)
+    }
+  } catch (e) {
+    log("same-chat: wake failed", String(e))
+  }
+  const out: ResetResult = { ok: true, sessionID, account, sameChat: true, mode: "same", handoffChars: 0, handoffTokens: 0 }
+  if (!woke) out.error = "session was not woken"
+  return out
+}
+
+async function performReset(ctx: any, opts: ResetOptions): Promise<ResetResult> {
+  const settings = readSettings()
+  if (settings.singleChat !== false) {
+    const res = await performSameChatReset(ctx, opts)
+    if (res.ok && !res.error) return res
+    log("same-chat reset failed, falling back to new chat", { error: res.error })
+  }
+  return await performNewChatReset(ctx, opts)
+}
+
+async function performNewChatReset(ctx: any, opts: ResetOptions): Promise<ResetResult> {
   const sessionID = opts.sessionID
   const userText = opts.userText
   const delivery = opts.delivery ?? "steer"
@@ -841,7 +1158,7 @@ async function performReset(
 
   // Durable copy of the brief in the plugin folder, so the user can inspect what was handed over.
   try {
-    writeFileSync(join(PLUGIN_DIR, "last-handoff.md"), brief.doc + "\n", "utf8")
+    writeFileSync(BRIEF_FILE, brief.doc + "\n", "utf8")
   } catch {}
 
   const rotated = await rotateAccount(ctx)
@@ -913,9 +1230,145 @@ async function performReset(
     log("prompted new session", { newID })
   } catch (e) {
     log("prompt new session failed", String(e))
-    return { ok: true, sessionID: newID, account, handoffChars: brief.chars, error: String(e) }
+    return { ok: true, sessionID: newID, account, handoffChars: brief.chars, sameChat: false, mode: "new", error: String(e) }
   }
-  return { ok: true, sessionID: newID, account, handoffChars: brief.chars, handoffTokens: brief.tokensEst }
+  return {
+    ok: true,
+    sessionID: newID,
+    account,
+    handoffChars: brief.chars,
+    handoffTokens: brief.tokensEst,
+    sameChat: false,
+    mode: "new",
+  }
+}
+
+// ---- brief + context info for the pill / TUI / settings page -------------------------------------
+
+type BriefInfo = { exists: boolean; source: string; chars: number; tokensEst: number; savedAt: number; text: string }
+
+const tokensEstOf = (chars: number) => Math.ceil(Math.max(0, chars) / 3.2)
+
+/** The brief of `sessionID` if it is a continuation chat, else the last saved brief file. */
+async function readBrief(sessionID?: string): Promise<BriefInfo> {
+  if (sessionID) {
+    const entry = await getHandoffEntry(sessionID)
+    if (entry && entry.trim()) {
+      const chars = entry.length
+      return { exists: true, source: "session", chars, tokensEst: tokensEstOf(chars), savedAt: 0, text: entry }
+    }
+  }
+  try {
+    if (existsSync(BRIEF_FILE)) {
+      const raw = readFileSync(BRIEF_FILE, "utf8")
+      const text = raw.replace(/\s+$/, "")
+      if (text) {
+        let savedAt = 0
+        try {
+          savedAt = Math.round(statSync(BRIEF_FILE).mtimeMs)
+        } catch {}
+        const chars = text.length
+        return { exists: true, source: "file", chars, tokensEst: tokensEstOf(chars), savedAt, text }
+      }
+    }
+  } catch (e) {
+    log("readBrief failed", String(e))
+  }
+  return { exists: false, source: "none", chars: 0, tokensEst: 0, savedAt: 0, text: "" }
+}
+
+let modelsCache: { at: number; list: any[] } | null = null
+async function modelContextLimit(providerID?: string, id?: string): Promise<number> {
+  if (!providerID || !id) return 0
+  const now = Date.now()
+  if (!modelsCache || now - modelsCache.at > 60_000) {
+    try {
+      const parsed = await serverGet("/api/model")
+      const data = Array.isArray(parsed) ? parsed : parsed?.data
+      // the catalog can be briefly empty while it reloads after a credential switch: don't cache that
+      if (Array.isArray(data) && data.length > 0) modelsCache = { at: now, list: data }
+    } catch (e) {
+      log("model list failed", String(e))
+    }
+  }
+  const m = modelsCache?.list?.find((x: any) => x && x.providerID === providerID && x.id === id)
+  return Math.max(0, Number(m?.limit?.context) || 0)
+}
+
+type ContextInfo = {
+  tokens: number
+  limit: number
+  percent: number
+  messages: number
+  briefExists: boolean
+  briefChars: number
+  briefTokens: number
+  briefSavedAt: number
+  briefSource: string
+}
+
+async function contextInfo(sessionID?: string): Promise<ContextInfo> {
+  const out: ContextInfo = {
+    tokens: 0,
+    limit: 0,
+    percent: 0,
+    messages: 0,
+    briefExists: false,
+    briefChars: 0,
+    briefTokens: 0,
+    briefSavedAt: 0,
+    briefSource: "none",
+  }
+  if (sessionID) {
+    const items = await getContextItems(sessionID)
+    if (items) {
+      out.messages = items.length
+      let last: any = null
+      for (let i = items.length - 1; i >= 0; i--) {
+        const m = items[i]
+        if (m && m.type === "assistant" && m.tokens && typeof m.tokens === "object") {
+          last = m
+          break
+        }
+      }
+      if (last) {
+        const t = last.tokens
+        out.tokens =
+          Math.max(0, Number(t.input) || 0) +
+          Math.max(0, Number(t.output) || 0) +
+          Math.max(0, Number(t.reasoning) || 0) +
+          Math.max(0, Number(t.cache?.read) || 0) +
+          Math.max(0, Number(t.cache?.write) || 0)
+        out.limit = await modelContextLimit(last.model?.providerID, last.model?.id)
+        out.percent = out.limit > 0 ? Math.min(999, Math.round((out.tokens / out.limit) * 100)) : 0
+      }
+    }
+    const entry = await getHandoffEntry(sessionID)
+    if (entry && entry.trim()) {
+      out.briefExists = true
+      out.briefSource = "session"
+      out.briefChars = entry.length
+      out.briefTokens = tokensEstOf(entry.length)
+    }
+  }
+  if (!out.briefExists) {
+    try {
+      if (existsSync(BRIEF_FILE)) {
+        const raw = readFileSync(BRIEF_FILE, "utf8")
+        const text = raw.replace(/\s+$/, "")
+        if (text) {
+          out.briefExists = true
+          out.briefSource = "file"
+          out.briefChars = text.length
+          out.briefTokens = tokensEstOf(text.length)
+          try {
+            out.briefSavedAt = Math.round(statSync(BRIEF_FILE).mtimeMs)
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+  return out
 }
 
 // ---- full disable: add "-opencode-free-limit" to plugins in the global opencode.json ----
@@ -1269,6 +1722,10 @@ const FreeLimitRpc = Rpc.define({
                 label: { type: "string" },
                 id: { type: "string" },
                 active: { type: "boolean" },
+                cooling: { type: "boolean" },
+                cooldownUntil: { type: "number" },
+                cooldownLeftMin: { type: "number" },
+                fails: { type: "number" },
               },
               required: ["label", "id", "active"],
             },
@@ -1285,6 +1742,8 @@ const FreeLimitRpc = Rpc.define({
           autoReset: { type: "boolean" },
           active: { type: "string" },
           accountCount: { type: "number" },
+          singleChat: { type: "boolean" },
+          cooldownMinutes: { type: "number" },
         },
         required: ["autoReset", "active", "accountCount"],
       },
@@ -1315,9 +1774,72 @@ const FreeLimitRpc = Rpc.define({
           ok: { type: "boolean" },
           sessionID: { type: "string" },
           account: { type: "string" },
+          handoffChars: { type: "number" },
+          handoffTokens: { type: "number" },
+          sameChat: { type: "boolean" },
+          mode: { type: "string" },
           error: { type: "string" },
         },
         required: ["ok"],
+      },
+    },
+    rotate: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" } },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          ok: { type: "boolean" },
+          account: { type: "string" },
+          switched: { type: "boolean" },
+          affinity: { type: "boolean" },
+          error: { type: "string" },
+        },
+        required: ["ok", "account", "switched", "affinity"],
+      },
+    },
+    brief: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" } },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          exists: { type: "boolean" },
+          source: { type: "string" },
+          chars: { type: "number" },
+          tokensEst: { type: "number" },
+          savedAt: { type: "number" },
+          text: { type: "string" },
+        },
+        required: ["exists", "source", "chars", "tokensEst", "savedAt", "text"],
+      },
+    },
+    context: {
+      input: {
+        type: "object",
+        properties: { sessionID: { type: "string" } },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          tokens: { type: "number" },
+          limit: { type: "number" },
+          percent: { type: "number" },
+          messages: { type: "number" },
+          briefExists: { type: "boolean" },
+          briefChars: { type: "number" },
+          briefTokens: { type: "number" },
+          briefSavedAt: { type: "number" },
+          briefSource: { type: "string" },
+        },
+        required: ["tokens", "limit", "percent", "messages", "briefExists", "briefChars", "briefTokens", "briefSavedAt", "briefSource"],
       },
     },
     addAccount: {
@@ -1368,8 +1890,10 @@ const FreeLimitRpc = Rpc.define({
           maxAutoResetChain: { type: "number" },
           accountOrder: { type: "array", items: { type: "string" } },
           skipCredentials: { type: "array", items: { type: "string" } },
+          singleChat: { type: "boolean" },
+          cooldownMinutes: { type: "number" },
         },
-        required: ["handoffBudgetChars", "includeGitStatus", "maxAutoResetChain", "accountOrder", "skipCredentials"],
+        required: ["handoffBudgetChars", "includeGitStatus", "maxAutoResetChain", "accountOrder", "skipCredentials", "singleChat", "cooldownMinutes"],
       },
     },
     setSettings: {
@@ -1379,6 +1903,8 @@ const FreeLimitRpc = Rpc.define({
           handoffBudgetChars: { type: "number" },
           includeGitStatus: { type: "boolean" },
           maxAutoResetChain: { type: "number" },
+          singleChat: { type: "boolean" },
+          cooldownMinutes: { type: "number" },
         },
         additionalProperties: false,
       },
@@ -1390,8 +1916,10 @@ const FreeLimitRpc = Rpc.define({
           maxAutoResetChain: { type: "number" },
           accountOrder: { type: "array", items: { type: "string" } },
           skipCredentials: { type: "array", items: { type: "string" } },
+          singleChat: { type: "boolean" },
+          cooldownMinutes: { type: "number" },
         },
-        required: ["handoffBudgetChars", "includeGitStatus", "maxAutoResetChain", "accountOrder", "skipCredentials"],
+        required: ["handoffBudgetChars", "includeGitStatus", "maxAutoResetChain", "accountOrder", "skipCredentials", "singleChat", "cooldownMinutes"],
       },
     },
   },
@@ -1408,16 +1936,26 @@ export default Plugin.define({
     const autoHandled = new Set<string>()
     const autoInFlight = new Set<string>()
     const sessionChain = new Map<string, number>()
+    // consecutive same-chat free-limit retries per session { count, lastAt }
+    const sameChatAttempts = new Map<string, { count: number; lastAt: number }>()
     const disposers: Array<() => any> = []
     let disableTimer: any = null
+    let lastCooldownCheck = 0
 
-    // ---- RPC for the GUI half ----
+    // ---- RPC for the GUI/TUI halves ----
     try {
       const rpcReg = await ctx.rpc.register(FreeLimitRpc, {
         accounts: async () => await accountsInfo(),
         status: async () => {
           const info = await accountsInfo()
-          return { autoReset: readAutoReset(), active: info.active, accountCount: info.accounts.length }
+          const s = effectiveSettings(readSettings())
+          return {
+            autoReset: readAutoReset(),
+            active: info.active,
+            accountCount: info.accounts.length,
+            singleChat: s.singleChat,
+            cooldownMinutes: s.cooldownMinutes,
+          }
         },
         setAutoReset: async (input: any) => {
           const enabled = !!input?.enabled
@@ -1440,6 +1978,23 @@ export default Plugin.define({
             resetting.delete(sid)
           }
         },
+        rotate: async (input: any) => {
+          const sid = String(input?.sessionID ?? "")
+          const settings = readSettings()
+          const rotated = await rotateAccount(ctx)
+          if (!rotated.label && !rotated.id) {
+            return { ok: false, account: "", switched: false, affinity: false, error: "no accounts to switch to" }
+          }
+          let affinity = false
+          if (sid && settings.singleChat !== false) {
+            const aff = await refreshSessionAffinity(ctx, sid, rotated.label ?? "")
+            affinity = !!aff
+          }
+          log("rotate rpc", { sessionID: sid, rotated, affinity })
+          return { ok: true, account: rotated.label ?? "", switched: rotated.switched, affinity }
+        },
+        brief: async (input: any) => await readBrief(String(input?.sessionID ?? "") || undefined),
+        context: async (input: any) => await contextInfo(String(input?.sessionID ?? "") || undefined),
         addAccount: async () => {
           const attempt: any = await ctx.integration.oauth.connect({ integrationID: "opencode", methodID: "device" })
           const d = attempt?.data ?? attempt ?? {}
@@ -1501,6 +2056,10 @@ export default Plugin.define({
           if (typeof input?.maxAutoResetChain === "number" && Number.isFinite(input.maxAutoResetChain)) {
             patch.maxAutoResetChain = Math.max(0, Math.min(50, Math.round(input.maxAutoResetChain)))
           }
+          if (typeof input?.singleChat === "boolean") patch.singleChat = input.singleChat
+          if (typeof input?.cooldownMinutes === "number" && Number.isFinite(input.cooldownMinutes)) {
+            patch.cooldownMinutes = Math.max(0, Math.min(COOLDOWN_MAX_MINUTES, Math.round(input.cooldownMinutes)))
+          }
           if (Object.keys(patch).length > 0) writeSettingsPatch(patch)
           log("settings updated", patch)
           return effectiveSettings(readSettings())
@@ -1512,11 +2071,132 @@ export default Plugin.define({
       log("rpc register failed", String(e))
     }
 
+    // ---- session affinity override (single-chat mode) ----
+    // The gateway free limit is tied to the affinity headers derived from the session ID. A fresh
+    // native-format ID in all four headers makes the gateway treat the same chat as a new session.
+    // Applied to every request of a chat that has an override; children/forks inherit the original
+    // affinity value in their headers and match the same override key.
+    try {
+      const affinityReg = await ctx.session.hook(
+        "model.request",
+        (event: any) => {
+          try {
+            const headers = event?.headers
+            if (!headers || typeof headers !== "object") return
+            const orig = String(
+              headers["x-session-affinity"] ?? headers["X-Session-Id"] ?? headers["x-opencode-session"] ?? "",
+            )
+            const sid = String(event?.sessionID ?? "")
+            if (!orig && !sid) return
+            const st = readState()
+            const map = st.affinity && typeof st.affinity === "object" ? st.affinity : null
+            if (!map) return
+            const entry = (orig && map[orig]) || (sid && map[sid]) || null
+            if (!entry || !entry.affinity) return
+            const fresh = entry.affinity
+            headers["x-opencode-session"] = fresh
+            headers["x-session-affinity"] = fresh
+            headers["X-Session-Id"] = fresh
+            headers["x-opencode-session-id"] = fresh
+          } catch (e) {
+            log("model.request hook error", String(e))
+          }
+        },
+        { providerID: "opencode" },
+      )
+      if (affinityReg && typeof (affinityReg as any).dispose === "function")
+        disposers.push(() => (affinityReg as any).dispose())
+      log("model.request hook registered")
+    } catch (e) {
+      log("model.request hook register failed", String(e))
+    }
+
+    // ---- success observer: reset the same-chat retry counter, clear account cooldown ----
+    try {
+      const httpReg = await ctx.session.hook(
+        "http.response",
+        (event: any) => {
+          try {
+            const status = Number(event?.response?.status ?? 0)
+            if (!(status >= 200 && status < 400)) return
+            const sid = String(event?.sessionID ?? "")
+            if (sid) sameChatAttempts.delete(sid)
+            if (Date.now() - lastCooldownCheck > 5000) {
+              lastCooldownCheck = Date.now()
+              void (async () => {
+                try {
+                  const st = readState()
+                  if (!st.cooldowns || Object.keys(st.cooldowns).length === 0) return
+                  const act = await activeAccount()
+                  if (act?.label && readState().cooldowns?.[act.label]) {
+                    clearAccountCooldown(act.label)
+                    log("cooldown cleared on success", act.label)
+                  }
+                } catch {}
+              })()
+            }
+          } catch (e) {
+            log("http.response hook error", String(e))
+          }
+        },
+        { providerID: "opencode" },
+      )
+      if (httpReg && typeof (httpReg as any).dispose === "function") disposers.push(() => (httpReg as any).dispose())
+    } catch (e) {
+      log("http.response hook register failed", String(e))
+    }
+
     // ---- auto-reset hook ----
+    // New-chat handoff fallback (the v2.2 behavior; also the only path when singleChat is off).
+    const scheduleNewChatReset = (event: any, type: string) => {
+      const sessionID = String(event.sessionID)
+      if (autoHandled.has(sessionID) || autoInFlight.has(sessionID)) return
+      autoInFlight.add(sessionID)
+      const chain = sessionChain.get(sessionID) ?? 0
+      setTimeout(async () => {
+        try {
+          const settings = readSettings()
+          const info = await accountsInfo()
+          const limit = Math.max(1, Number(settings.maxAutoResetChain) || info.accounts.length)
+          if (chain >= limit) {
+            log("auto-reset chain limit reached", { sessionID, chain })
+            return
+          }
+          log("auto-reset triggered", { sessionID, type, chain })
+          if (resetting.has(sessionID)) return
+          resetting.add(sessionID)
+          try {
+            const res = await performNewChatReset(ctx, {
+              sessionID,
+              userText: "",
+              delivery: "steer",
+              auto: true,
+            })
+            if (res.ok && res.sessionID) {
+              autoHandled.add(sessionID)
+              sessionChain.set(res.sessionID, chain + 1)
+              log("auto-reset done", {
+                from: sessionID,
+                to: res.sessionID,
+                account: res.account,
+                handoffChars: res.handoffChars,
+              })
+            }
+          } finally {
+            resetting.delete(sessionID)
+          }
+        } catch (e) {
+          log("auto-reset failed", String(e))
+        } finally {
+          autoInFlight.delete(sessionID)
+        }
+      }, 600)
+    }
+
     try {
       const retryReg = await ctx.session.hook(
         "retry",
-        (event: any) => {
+        async (event: any) => {
           try {
             const err = event?.error ?? {}
             const type = String(err.type ?? err._tag ?? "")
@@ -1526,45 +2206,64 @@ export default Plugin.define({
               type.includes("free-limit") ||
               /FreeUsageLimitError|Free usage limit/i.test(msg)
             if (!freeLimit) return
-            if (!readAutoReset()) return
-            event.decision = { retry: false }
             if (!event.sessionID || !event.agent) return
-            if (autoHandled.has(event.sessionID) || autoInFlight.has(event.sessionID)) return
-            autoInFlight.add(event.sessionID)
-            const chain = sessionChain.get(event.sessionID) ?? 0
-            setTimeout(async () => {
-              try {
-                const settings = readSettings()
-                const info = await accountsInfo()
-                const limit = Math.max(1, Number(settings.maxAutoResetChain) || info.accounts.length)
-                if (chain >= limit) {
-                  log("auto-reset chain limit reached", { sessionID: event.sessionID, chain })
-                  return
-                }
-                log("auto-reset triggered", { sessionID: event.sessionID, type, chain })
-                if (resetting.has(event.sessionID)) return
-                resetting.add(event.sessionID)
-                try {
-                  const res = await performReset(ctx, {
-                    sessionID: event.sessionID,
-                    userText: "",
-                    delivery: "steer",
-                    auto: true,
-                  })
-                  if (res.ok && res.sessionID) {
-                    autoHandled.add(event.sessionID)
-                    sessionChain.set(res.sessionID, chain + 1)
-                    log("auto-reset done", { from: event.sessionID, to: res.sessionID, account: res.account })
-                  }
-                } finally {
-                  resetting.delete(event.sessionID)
-                }
-              } catch (e) {
-                log("auto-reset failed", String(e))
-              } finally {
-                autoInFlight.delete(event.sessionID)
-              }
-            }, 600)
+            const sid = String(event.sessionID)
+            const settings = readSettings()
+            const attempt = Math.max(2, Number(event.attempt) || 2)
+
+            // Cooldown tracker: record the account that is failing right now. Done even when
+            // auto-reset is off so manual rotation/status still know which accounts are cooling.
+            const act = await activeAccount()
+            if (act?.label) {
+              markAccountLimited(act.label, settings)
+              log("free-limit observed", { sessionID: sid, account: act.label, attempt, type })
+            }
+
+            if (!readAutoReset()) return
+
+            // v2.2 behavior: hand over to a continuation chat with a brief.
+            if (settings.singleChat === false) {
+              event.decision = { retry: false }
+              scheduleNewChatReset(event, type)
+              return
+            }
+
+            // Single-chat auto-reset: rotate + fresh session affinity, then let OpenCode retry the
+            // same request (same chat, same assistant message) after the catalog settles.
+            const info = await accountsInfo()
+            const accountCount = Math.max(1, info.accounts.length)
+            const configured = Number(settings.maxAutoResetChain) || accountCount
+            const chainLimit = Math.max(1, Math.min(SAME_CHAT_MAX_RETRIES, configured, accountCount))
+            const rec = sameChatAttempts.get(sid)
+            const now = Date.now()
+            const used = !rec || now - rec.lastAt > 10 * 60_000 ? 1 : rec.count + 1
+            if (used > chainLimit || attempt > 10) {
+              sameChatAttempts.delete(sid)
+              event.decision = { retry: false }
+              log("same-chat retry limit reached, falling back to new chat", { sessionID: sid, used, attempt, chainLimit })
+              scheduleNewChatReset(event, type)
+              return
+            }
+            sameChatAttempts.set(sid, { count: used, lastAt: now })
+            try {
+              const rotated = await rotateAccount(ctx)
+              if (!rotated.label && !rotated.id) throw new Error("no accounts to switch to")
+              const aff = await refreshSessionAffinity(ctx, sid, rotated.label ?? "")
+              if (!aff) throw new Error("session not found for affinity refresh")
+              event.decision = { retry: true, delay: rotated.switched ? 3000 : 800 }
+              log("same-chat retry scheduled", {
+                sessionID: sid,
+                attempt,
+                used,
+                chainLimit,
+                rotated,
+                affinity: aff.affinity,
+              })
+            } catch (e) {
+              event.decision = { retry: false }
+              log("same-chat retry failed, falling back to new chat", String(e))
+              scheduleNewChatReset(event, type)
+            }
           } catch (e) {
             log("retry hook error", String(e))
           }
@@ -1582,7 +2281,7 @@ export default Plugin.define({
         editor.add({
           name: "reset-limit",
           description:
-            "Сбросить лимит бесплатной модели: сменить аккаунт и продолжить работу в новом чате с переносом истории",
+            "Сбросить лимит бесплатной модели: сменить аккаунт и продолжить в этом же чате (или в новом чате с конспектом)",
           execute: async (input: any) => {
             const sessionID = input?.sessionID
             const userText = String(input?.prompt?.text ?? "").trim()

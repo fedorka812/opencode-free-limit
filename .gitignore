@@ -1,6 +1,7 @@
 # Runtime / personal files (never publish)
 settings.json
 auto-reset.json
+state.json
 reset-limit.log
 last-handoff.md
 *.log

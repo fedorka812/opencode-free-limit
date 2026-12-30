@@ -7,14 +7,14 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.2.0-orange">
+  <img alt="version" src="https://img.shields.io/badge/version-2.3.0-orange">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="OpenCode Desktop" src="https://img.shields.io/badge/OpenCode-Desktop-6c5ce7">
   <img alt="plugin API" src="https://img.shields.io/badge/plugin%20API-1.22-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey">
 </p>
 
-**OpenCode Free Unlimited** is a local plugin for [OpenCode Desktop](https://opencode.ai) that makes free models feel unlimited: when the free quota of the current OpenCode account runs out, the plugin switches to the next signed-in account and continues the conversation in a fresh chat with a compact handoff brief — with one click or fully automatically.
+**OpenCode Free Unlimited** is a local plugin for [OpenCode Desktop](https://opencode.ai) that makes free models feel unlimited: when the free quota of the current OpenCode account runs out, the plugin switches to the next signed-in account and **continues right in the same chat** — or, if single-chat continuation is turned off or does not succeed, in a fresh continuation chat with a compact handoff brief. One click or fully automatic.
 
 > One plugin folder, no proxy, no external servers, no telemetry. Everything runs inside OpenCode with your own signed-in accounts.
 
@@ -22,13 +22,18 @@
 
 ## Features
 
-- **One-click reset & continue** — composer pill **OpenCode Free** → *Сбросить лимит и продолжить*, or `/reset-limit [text]`. The plugin rotates the active OpenCode credential, waits for the model catalog to reload, creates a continuation chat `Old title — продолжение HH:MM · account`, keeps the same model/agent and sends your message there.
-- **Smart fixed-size handoff instead of a context bomb** — the continuation chat gets a compact brief (goal, state/summary, latest turns, touched files, `git status`) stored as a session instruction block `<context key="opencode-free-limit.handoff">`, not the whole chat history as one giant user message. The first request of the new chat stays small and the brief does not grow from reset to reset: a chain of 6 resets stays at the same size (~14 000 chars / ~4.4k tokens in the test, versus 110 000-char transcripts). Size and git inclusion are configurable in **Settings → OpenCode Free**.
-- **Auto-reset** — a `retry` hook watches for `provider.free-limit` errors on the `opencode` provider, cancels the useless retry and runs the same flow automatically. The number of chained auto-resets is bounded (defaults to the number of accounts).
+- **Single-chat mode (default, v2.3)** — no more jumping to a new chat on every reset. The gateway ties the free limit to the session affinity headers (`x-opencode-session` / `x-session-affinity`), which OpenCode derives from the session ID. On a free limit the plugin rotates the account, assigns that chat a fresh native-format session affinity through the `model.request` hook, and lets OpenCode retry the very same request — same chat, same message, same history. Verified live: a chat that was getting `429 FreeUsageLimitError` answered on the next attempt with the same account, and an automatic retry after a forced limit finished in ~6 s in the same chat with a new account. Up to 3 same-chat retries per burst; if it still fails, the plugin falls back to the continuation-chat handoff below.
+- **Cooldown tracker** — every free-limit hit is recorded per account (`state.json`) with an estimated recovery window (default 8 h; the gateway's `retryAfter` is jittered and not trustworthy, so it is deliberately not used). Rotation prefers accounts whose window has passed and skips recently limited ones; if every account is cooling, the one whose window ends soonest is picked. Cooldowns show up in the account list (⏳ + time left) and are cleared as soon as the account answers successfully.
+- **Quick account switch** — *Сменить аккаунт* / `/rotate-account` / RPC `rotate` rotates the credential and (in single-chat mode) refreshes the chat's session affinity without creating a new chat or sending a message — useful even before the limit hits.
+- **Context indicator + brief preview** — the composer pill shows context usage (`OpenCode Free · 50%`), the pill menu has *Показать конспект* / *Скопировать конспект* (the brief of the current continuation chat or the last saved `last-handoff.md`), and **Settings → OpenCode Free** shows brief stats with the same buttons. `/brief` shows it in the GUI and in the TUI.
+- **Localization (EN / RU) + TUI part** — all GUI strings live in `locales/en.json` / `locales/ru.json` and follow the Desktop interface language. `tui.tsx` adds a terminal-UI half: `/rotate-account`, `/accounts`, `/auto-reset [on|off]`, `/brief`, `/limit-status` and a footer context indicator (`OC Free · 8 330 (4%)`).
+- **One-click reset & continue** — composer pill **OpenCode Free** → *Сбросить лимит и продолжить*, or `/reset-limit [text]`. In single-chat mode it rotates the account, refreshes the session affinity and wakes the current chat (synthetic "continue" message or your text). With `singleChat: false` it creates a continuation chat `Old title — продолжение HH:MM · account` with the handoff brief, keeping the same model/agent.
+- **Smart fixed-size handoff instead of a context bomb** (fallback / `singleChat: false`) — the continuation chat gets a compact brief (goal, state/summary, latest turns, touched files, `git status`) stored as a session instruction block `<context key="opencode-free-limit.handoff">`, not the whole chat history as one giant user message. The brief does not grow from reset to reset: a chain of 6 resets stays at the same size (~14 000 chars / ~4.4k tokens in the test). Size and git inclusion are configurable in **Settings → OpenCode Free**.
+- **Auto-reset** — a `retry` hook watches for `provider.free-limit` errors on the `opencode` provider. In single-chat mode it rotates the account, gives the chat a fresh session affinity and asks OpenCode to retry the same request after the model catalog settles; when that fails or single-chat mode is off it opens the continuation chat instead. The number of chained retries/resets is bounded.
 - **Account pool** — works with every OpenCode account already signed in. Duplicate credentials of the same account are collapsed; stale logins can be skipped.
 - **Add accounts from the UI** — *Добавить аккаунт…* runs the official OpenCode device-code login, opens the browser, copies the code and waits for confirmation. Also available as `/add-account` and as an RPC (`addAccount` / `waitAccount`).
-- **Desktop UI inside one folder** — a composer pill, a **Settings → OpenCode Free** page (active account, account list, reset / add / refresh buttons, auto-reset checkbox, full-disable button), a checkbox in **Settings → Plugins**, slash commands and command-palette entries (`mod+alt+r`, `mod+alt+a`).
-- **Continuation chat opens itself** — the new chat is focused automatically, with a toast and a system notification.
+- **Desktop UI inside one folder** — a composer pill, a **Settings → OpenCode Free** page (active account, cooldown-aware account list, reset / switch / add / refresh buttons, auto-reset checkbox, single-chat and cooldown settings, brief preview, full-disable button), a checkbox in **Settings → Plugins**, slash commands and command-palette entries (`mod+alt+r`, `mod+alt+a`).
+- **Continuation chat opens itself** (when one is created) — the new chat is focused automatically, with a toast and a system notification.
 - **Full on/off switch** — the Desktop plugin switch only hides the UI; this plugin can disable itself completely (UI + server + hooks) by adding `"-opencode-free-limit"` to `plugins` in `opencode.json`, and `scripts/toggle.ps1` brings it back.
 - **No network tricks** — quota is per account, not per IP, so no proxy is needed. On load the plugin only removes stale `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` variables from the OpenCode process and leaves the rest of the system alone.
 - **Local & transparent** — readable TypeScript sources, human-readable `reset-limit.log`, no data leaves your machine except the normal OpenCode requests.
@@ -37,26 +42,30 @@
 
 ```mermaid
 flowchart LR
-    A[Free limit hit] -->|retry hook: provider.free-limit| B{Auto-reset on?}
-    B -- yes --> C[Activate next OpenCode credential]
+    A[Free limit hit<br/>provider.free-limit] --> B{Auto-reset on?}
+    B -- yes --> C[Mark account cooling + activate next credential]
     B -- no --> D[/reset-limit or pill button/]
     D --> C
-    C --> E[Wait 2.5 s for model catalog]
-    E --> F[Build compact handoff brief]
-    F --> G[Create continuation chat + same model/agent]
-    G --> H[Store brief as context block + send prompt]
+    C --> E{Single-chat mode?}
+    E -- yes --> F[Fresh native session affinity<br/>model.request hook rewrites 4 headers]
+    F --> G[Retry the same request in the same chat]
+    G -- still limited after 3 tries --> H[Fallback: continuation chat]
+    E -- no --> H
+    H --> I[Build compact handoff brief]
+    I --> J[Create continuation chat + same model/agent<br/>store brief as context block + send prompt]
 ```
 
-1. The next valid OAuth credential of the `opencode` integration is chosen (one per account, in the order defined by `settings.json`).
-2. `ctx.credential.activate` switches the active account; the plugin waits 2.5 s so the model catalog is refreshed and the first prompt does not hit “Model unavailable”.
-3. A compact handoff brief is assembled from the source chat (budget 4 000–110 000 chars, default 24 000):
+1. The next valid OAuth credential of the `opencode` integration is chosen (one per account, in the order defined by `settings.json`), preferring accounts whose cooldown window has passed.
+2. `ctx.credential.activate` switches the active account; the plugin waits ~2.5 s so the model catalog is refreshed and the request does not hit “Model unavailable”.
+3. **Single-chat path (default).** The plugin generates a fresh native-format session ID (`ses_` + 12 hex timestamp + 14 base62 chars, same shape as OpenCode's own IDs), stores it in `state.json` keyed by the chat's original affinity, and the `model.request` hook rewrites `x-opencode-session`, `x-session-affinity`, `X-Session-Id` and `x-opencode-session-id` for every request of that chat (including children/forks). The gateway treats the chat as a new session, so the limit no longer applies. In auto mode the `retry` hook returns `{ retry: true, delay: 3000 }` and OpenCode re-runs the same model call — no new chat, no handoff. The `http.response` hook clears the cooldown and the retry counter as soon as the account answers.
+4. **Fallback (new chat with a brief).** A compact handoff brief is assembled from the source chat (budget 4 000–110 000 chars, default 24 000):
    - **Goal and key context** — the previous brief's goal, or `## Objective` from OpenCode's latest compaction summary, or the last user request in an uncompacted chat;
    - **State of work** — the compaction summary with its head and tail kept (Current Work / Next Move live there), or the previous brief's state for a chained continuation;
    - **Latest messages** — the newest user/assistant text replies (and turns after the last compaction), clipped to fill the remaining budget, oldest dropped first; tool output and reasoning are never copied;
    - **Files touched** — the working set of file paths from tool calls (project-relative);
    - **Working copy** — `git status --short --branch` and `git diff --stat` of the session directory (optional).
-4. The brief is stored as the session instruction entry `opencode-free-limit.handoff` (rendered as `<context key="opencode-free-limit.handoff">`) and a copy is written to `last-handoff.md` next to the plugin. The new chat is created with the title `«Old title» — продолжение HH:MM · account`, the same model/agent/variant is selected, and a short prompt is sent there: your message, or "continue from where we stopped" — the brief is **not** duplicated into the user message.
-5. **The old chat is left untouched.** The free limit is bound server-side to the chat session, so writing anything into the old chat wakes its stuck runner and shows the limit error again. The continuation chat is the way to keep working; the old chat simply stays as history.
+5. The brief is stored as the session instruction entry `opencode-free-limit.handoff` (rendered as `<context key="opencode-free-limit.handoff">`) and a copy is written to `last-handoff.md` next to the plugin. The new chat is created with the title `«Old title» — продолжение HH:MM · account`, the same model/agent/variant is selected, and a short prompt is sent there: your message, or "continue from where we stopped" — the brief is **not** duplicated into the user message.
+6. **With single-chat mode off** (or as fallback) the old chat is left untouched: the limit is bound server-side to its affinity, so writing into it shows the limit error again — the continuation chat is the way to keep working. With single-chat mode on the chat itself is un-stuck by the fresh affinity, so the old `stuck chat` workaround is no longer needed.
 
 ### Why the context no longer explodes
 
@@ -71,10 +80,10 @@ flowchart LR
 
 ## Requirements
 
-- OpenCode **Desktop** with the experimental GUI plugin API **contract 1.22** (tested with OpenCode Desktop 2.x / CLI 2.7.0).
+- OpenCode **Desktop** with the experimental GUI plugin API **contract 1.22** (tested with OpenCode Desktop 2.x / CLI 2.7.0). The TUI part (`tui.tsx`) needs a CLI version with `@opencode/plugin/tui` support (2.7.0+).
 - **Two or more** OpenCode accounts signed in for rotation to have somewhere to switch (one account still works for the UI, add-account flow and the full-disable button).
 - Windows PowerShell 5.1+ or PowerShell 7+ only for the optional `scripts/toggle.ps1` helper; the plugin itself is plain TypeScript run by OpenCode.
-- Desktop UI labels are currently in Russian.
+- Desktop UI labels follow the interface language: English and Russian catalogs are included.
 
 ## Installation
 
@@ -101,7 +110,7 @@ Download the repository (or the release ZIP), and copy the `opencode-free-limit`
 | Windows | `%USERPROFILE%\.config\opencode\plugins\opencode-free-limit` |
 | macOS / Linux | `~/.config/opencode/plugins/opencode-free-limit` |
 
-The folder must contain `plugin.toml`, `index.ts` and `init.ts` at its root. You can also run the helper on Windows:
+The folder must contain `plugin.toml`, `index.ts` and `init.ts` at its root (`tui.tsx` and `locales/` are optional extras picked up automatically). You can also run the helper on Windows:
 
 ```powershell
 .\scripts\install.ps1
@@ -133,23 +142,34 @@ Copy `settings.example.json` to `settings.json` in the plugin folder and edit it
 | --- | --- | --- |
 | `accountOrder` | `string[]` | Preferred rotation order (account labels, e.g. emails). Accounts not listed are appended in OpenCode's order. |
 | `skipCredentials` | `string[]` | Credential IDs to ignore (for example an old login of an account that has a newer credential). |
-| `handoffBudgetChars` | `number` | Upper bound for the handoff brief in characters (4 000–110 000). Default `24000`. Also editable in **Settings → OpenCode Free → Размер конспекта**. |
+| `singleChat` | `boolean` | Continue in the same chat on a free limit: rotate the account, fresh native session affinity, retry the request. Default `true`. Set `false` for the v2.2 new-chat-with-brief flow only. |
+| `cooldownMinutes` | `number` | Heuristic account cooldown after a free limit, minutes (0 = don't track, max 1440). Default `480`. The gateway's `retryAfter` is jittered, so this is an estimate. |
+| `handoffBudgetChars` | `number` | Upper bound for the handoff brief in characters (4 000–110 000). Default `24000`. Also editable in **Settings → OpenCode Free → Brief size**. |
 | `includeGitStatus` | `boolean` | Include `git status --short --branch` and `git diff --stat` of the session directory into the brief. Default `true`. |
-| `maxAutoResetChain` | `number` | How many automatic resets may chain from one chat. Defaults to the number of accounts. |
+| `maxAutoResetChain` | `number` | Upper bound for chained automatic resets/retries (same-chat retries are also capped at 3 per burst). Defaults to the number of accounts. |
 
-`settings.json` is optional — the plugin works with defaults and writes the file when you change handoff options in the UI. `auto-reset.json` stores the auto-reset toggle (`{ "enabled": true | false }`, default `true` when the file is absent). `reset-limit.log` is a local plain-text log of plugin actions, `last-handoff.md` is a copy of the last brief that was handed over.
+`settings.json` is optional — the plugin works with defaults and writes the file when you change options in the UI. `auto-reset.json` stores the auto-reset toggle (`{ "enabled": true | false }`, default `true` when the file is absent). `state.json` stores the runtime cooldowns and per-chat affinity overrides. `reset-limit.log` is a local plain-text log of plugin actions, `last-handoff.md` is a copy of the last brief that was handed over.
 
 ## Usage
 
 | Where | Action |
 | --- | --- |
-| Composer pill **OpenCode Free** | *Сбросить лимит и продолжить* · *Аккаунты (N)* · *Добавить аккаунт…* · *Авто-сброс: вкл/выкл* · *Настройки и аккаунты…* |
-| Slash commands | `/reset-limit [text]` — rotate and continue · `/accounts` — show accounts · `/add-account` — device-code login · `/auto-reset on\|off` — toggle auto-reset |
+| Composer pill **OpenCode Free · NN%** | Context usage as a label · *Сбросить лимит и продолжить* (same chat or new chat, per settings) · *Сменить аккаунт* (no new chat) · context line · *Показать конспект* / *Скопировать конспект* · *Аккаунты (N)* (with cooldown times) · *Добавить аккаунт…* · *Авто-сброс: вкл/выкл* · *Настройки и аккаунты…* |
+| Slash commands (GUI) | `/reset-limit [text]` — rotate and continue · `/rotate-account` — switch account only · `/brief` — show the brief · `/accounts` — accounts + cooldowns · `/add-account` — device-code login · `/auto-reset on\|off` — toggle auto-reset |
+| TUI (`tui.tsx`) | `/rotate-account` · `/accounts` · `/auto-reset [on\|off]` · `/brief` · `/limit-status` · footer indicator `OC Free · tokens (NN%)` |
 | Command palette | **OpenCode: сбросить лимит и продолжить** (`mod+alt+r`) · **OpenCode Free: настройки и аккаунты** (`mod+alt+a`) · **OpenCode Free: выключить плагин полностью** |
-| Settings | **Settings → OpenCode Free** — full page with account list, buttons, auto-reset, handoff settings (brief size, git status) and full disable · **Settings → Plugins** checkbox for auto-reset |
-| Auto-reset | On a `provider.free-limit` error the plugin switches account and opens the continuation chat automatically, then shows a toast and a system notification |
+| Settings | **Settings → OpenCode Free** — status, active account, cooldown-aware account list, buttons (reset / switch / add / refresh), **Continue on a limit** (single-chat toggle, cooldown duration), **Context handoff** (brief size, git status), **Latest brief** (show / copy), full disable · **Settings → Plugins** checkbox for auto-reset |
+| Auto-reset | On a `provider.free-limit` error the plugin rotates the account, gives the chat a fresh session affinity and retries the same request in the same chat; if that still fails it opens the continuation chat with a brief. A toast and a system notification report the result |
 
-> **Tip:** keep 3–5 accounts signed in. Free quotas are usually restored after a few hours, so an account that hit its limit earlier in the day becomes available again for the next rotation.
+> **Tip:** keep 3–5 accounts signed in. Free quotas are usually restored after a few hours, so an account that hit its limit earlier in the day shows up as ready again for the next rotation.
+
+### Single-chat mode and the gateway
+
+OpenCode sends the chat's affinity in four headers (`x-opencode-session`, `x-session-affinity`, `X-Session-Id` = affinity, `x-opencode-session-id` = session ID) and the free-limit gateway keys its quota on them. Only values shaped like real OpenCode session IDs are accepted as fresh affinities (a random `ses_…` string is rejected with the same 429), so the plugin generates IDs with the native format (`ses_` + 12 hex chars of the complemented millisecond timestamp + 14 base62 random chars). The override is applied by the `model.request` hook for the `opencode` provider to every request of that chat and its children/forks; it is stored in `state.json`, survives restarts and is refreshed on each rotation. If a gateway change stops honoring the override, the same-chat retries simply fail over to the continuation-chat handoff — nothing breaks.
+
+## Localization
+
+The Desktop GUI takes its strings from `locales/en.json` and `locales/ru.json` through the host `I18n` service, so it follows the interface language automatically (English fallback for other languages). The TUI half picks Russian for `ru*` locales (`LANG` / `LC_ALL` / system locale) and English otherwise. Earlier versions hard-coded Russian labels; if you want another language, copy `locales/en.json` to `locales/<lang>.json` and translate the values.
 
 ## Disabling the plugin
 
@@ -188,21 +208,26 @@ Disable the plugin, then delete the folder `~/.config/opencode/plugins/opencode-
 
 | File | Purpose |
 | --- | --- |
-| `index.ts` | Server half: `/reset-limit` command, RPC `opencode-free-limit` (`accounts`, `status`, `setAutoReset`, `getSettings`, `setSettings`, `reset`, `addAccount`, `waitAccount`, `disable`), `retry` hook / auto-reset, smart handoff brief + instruction entry, credential rotation, proxy-env cleanup, full-disable config edit. |
-| `init.ts` | Desktop GUI half: composer pill, Settings page, Settings → Plugins checkbox, slash commands, palette commands, continuation-chat auto-open, toasts and notifications. |
+| `index.ts` | Server half: `/reset-limit` command, RPC `opencode-free-limit` (`accounts`, `status`, `setAutoReset`, `getSettings`, `setSettings`, `reset`, `rotate`, `brief`, `context`, `addAccount`, `waitAccount`, `disable`), `retry` / `model.request` / `http.response` hooks, single-chat session-affinity override, cooldown tracker, smart handoff brief + instruction entry, credential rotation, proxy-env cleanup, full-disable config edit. |
+| `init.ts` | Desktop GUI half (localized): composer pill with context indicator and brief actions, Settings page (accounts with cooldowns, single-chat and cooldown settings, brief preview, full disable), Settings → Plugins checkbox, slash commands, palette commands, continuation-chat auto-open, toasts and notifications. |
+| `tui.tsx` | Terminal UI half: `/rotate-account`, `/accounts`, `/auto-reset [on\|off]`, `/brief`, `/limit-status` and a footer context indicator. Loads automatically for local plugins (`tui.tsx` at the folder root). |
+| `locales/en.json`, `locales/ru.json` | GUI translation catalogs (English fallback + Russian); the Desktop picks the one matching the interface language. |
 | `plugin.toml` | GUI manifest: `id = "opencode-free-limit"`, contract `1.22`, entry `init.ts`, store `auto-reset`, capability `server-rpc`. |
 | `scripts/toggle.ps1`, `toggle.cmd` | Full enable/disable helper for `opencode.json` (Windows). |
 | `scripts/install.ps1` | Copies the plugin files into `~/.config/opencode/plugins/opencode-free-limit` (Windows). |
 | `settings.example.json` | Example of the optional per-user `settings.json`. |
 | `auto-reset.json` | Runtime toggle, created/updated by the plugin (git-ignored). |
+| `state.json` | Runtime state: per-account cooldowns and per-chat session-affinity overrides (git-ignored). |
 | `last-handoff.md` | Copy of the last handoff brief written into a continuation chat (git-ignored) — inspect it to see exactly what was transferred. |
 | `reset-limit.log` | Local runtime log (git-ignored). |
 
-Runtime files (`settings.json`, `auto-reset.json`, `reset-limit.log`, `last-handoff.md`, `*.bak-*`) are git-ignored and never published.
+Runtime files (`settings.json`, `auto-reset.json`, `state.json`, `reset-limit.log`, `last-handoff.md`, `*.bak-*`) are git-ignored and never published.
 
 ## Troubleshooting
 
-- **A chat still shows the free-limit error after switching.** That chat's session is stuck server-side; keep working in the continuation chat the plugin opened. Don't send new messages into the old chat. Use `/reset-limit` in a fresh chat if you need another continuation.
+- **A chat still shows the free-limit error after switching.** With single-chat mode on (default) press *Сбросить лимит и продолжить* / `/reset-limit` in that chat: the plugin rotates the account and gives the chat a fresh gateway session affinity so it continues in place. If you turned single-chat mode off, keep working in the continuation chat the plugin opened and don't send new messages into the old chat.
+- **The same chat keeps hitting the limit after rotation.** Up to 3 same-chat retries are made, then the plugin falls back to a new chat with a brief. Check `reset-limit.log` for `same-chat retry scheduled` / `same-chat retry limit reached` lines; all accounts may be cooling or the gateway may have changed its affinity handling.
+- **An account is skipped by rotation.** It is cooling after a recent limit: the account list shows ⏳ and the time left. Lower `cooldownMinutes` in settings if you want rotation to retry it sooner. A successful answer clears the cooldown automatically.
 - **“Model unavailable” right after rotation.** The provider catalog reloads asynchronously; the plugin already waits 2.5 s. If you rotated manually through OpenCode's own UI, wait a moment and send the message again.
 - **No accounts in the list.** Sign in to at least one OpenCode account in OpenCode Desktop / CLI, then press *Обновить* or restart OpenCode.
 - **The plugin is not visible.** Check that `plugin.toml`, `index.ts` and `init.ts` are in `~/.config/opencode/plugins/opencode-free-limit/`, that `opencode.json` has no `"-opencode-free-limit"` entry, restart Desktop and accept the trust prompt.
@@ -217,7 +242,7 @@ Runtime files (`settings.json`, `auto-reset.json`, `reset-limit.log`, `last-hand
 
 ## Contributing
 
-Issues and pull requests are welcome. The code is two TypeScript files with no build step; keep changes small, test with a real OpenCode Desktop installation and update `README.md` / `README.ru.md` when behaviour changes.
+Issues and pull requests are welcome. The code is a few TypeScript files with no build step (`index.ts`, `init.ts`, `tui.tsx`, `locales/`); keep changes small, test with a real OpenCode Desktop installation and update `README.md` / `README.ru.md` when behaviour changes.
 
 ## License
 

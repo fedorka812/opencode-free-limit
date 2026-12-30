@@ -1,9 +1,9 @@
 id = "opencode-free-limit"
 name = "OpenCode Free Unlimited"
-version = "2.2.0"
+version = "2.3.0"
 contract = "1.22"
 entry = "init.ts"
-description = "Бесплатные модели OpenCode: смена аккаунта, автопродолжение, аккаунты и вход"
+description = "Free OpenCode models: same-chat continuation, account rotation, cooldown tracker, handoff brief, context indicator, EN/RU UI and TUI commands / Бесплатные модели OpenCode: продолжение в одном чате, смена аккаунта, кулдауны, конспект, индикатор контекста, EN/RU интерфейс и TUI-команды"
 capabilities = ["server-rpc"]
 
 [[stores]]

@@ -3,16 +3,21 @@ import ui from "@opencode/ui"
 
 // OpenCode Free Unlimited — GUI half (server half is index.ts in the same folder).
 //
-// UI:
-// - Composer pill "OpenCode Free": reset & continue, accounts, add account, auto-reset toggle.
-// - Settings page "OpenCode Free": active account, account list, buttons, auto-reset.
+// UI (all strings are localized through locales/en.json + locales/ru.json):
+// - Composer pill "OpenCode Free · NN%": context indicator, reset & continue (same chat or new chat
+//   with a brief), quick account switch, show/copy brief, accounts, add account, auto-reset toggle.
+// - Settings page "OpenCode Free": active account, cooldown-aware account list, buttons, single-chat
+//   mode, cooldown duration, handoff brief settings, brief preview/copy, full disable.
 // - Settings > Plugins checkbox for auto-reset.
-// - Slash commands: /reset-limit (server), /accounts, /add-account, /auto-reset on|off.
-// - Palette: "OpenCode: сбросить лимит и продолжить" (mod+alt+r), "настройки" (mod+alt+a).
-// - Auto-opens continuation chats (title ends with "— продолжение HH:MM · account") + toast.
+// - Slash commands: /reset-limit (server), /rotate-account, /brief, /accounts, /add-account,
+//   /auto-reset on|off.
+// - Palette: reset (mod+alt+r), settings (mod+alt+a), rotate, brief, disable.
+// - Auto-opens continuation chats (title ends with "— продолжение HH:MM · account") + toast/notification.
 
 const RPC = "opencode-free-limit"
 const CONTINUATION_RE = / — продолжение \d{2}:\d{2}(?: · (.+))?$/
+
+const COOLDOWN_OPTIONS = [0, 60, 120, 240, 480, 720, 1440]
 
 function unwrap(res: any): any {
   const j = res?.json
@@ -30,6 +35,31 @@ export default plugin.defineWindow((ctx) => {
   const Notifications = ctx.GetService("Notifications")
   const Store = ctx.GetService("Store")
   const Layout = ctx.GetService("Layout")
+  const Dialog = ctx.GetService("Dialog")
+  const I18n = ctx.GetService("I18n")
+
+  const T = (key: string, args?: Record<string, any>): string => {
+    try {
+      const s = I18n.T(key, args)
+      return typeof s === "string" && s ? s : key
+    } catch {
+      return key
+    }
+  }
+  const N = (value: number): string => {
+    try {
+      return I18n.Number(value)
+    } catch {
+      return String(value)
+    }
+  }
+  const D = (ms: number, style: string): string => {
+    try {
+      return I18n.Date(ms, style)
+    } catch {
+      return new Date(ms).toLocaleString()
+    }
+  }
 
   const auto = Store.Value("auto-reset", true)
   const changed = ctx.CreateSignal()
@@ -40,14 +70,30 @@ export default plugin.defineWindow((ctx) => {
     accountCount: 0,
     accounts: [] as any[],
     busy: false,
+    rotating: false,
     adding: false,
     confirmDisable: false,
     handoffBudgetChars: 24000,
     includeGitStatus: true,
     maxAutoResetChain: 0,
+    singleChat: true,
+    cooldownMinutes: 480,
+    // context indicator / brief info for the routed session
+    ctxSession: "",
+    ctxTokens: 0,
+    ctxLimit: 0,
+    ctxPercent: 0,
+    briefExists: false,
+    briefChars: 0,
+    briefTokens: 0,
+    briefSavedAt: 0,
+    briefSource: "none",
+    briefText: "",
   }
   const announced = new Set<string>()
   let pill: any = null
+  let ctxPending = ""
+  let refreshTimer: any = null
 
   const refreshUi = () => {
     try {
@@ -74,13 +120,28 @@ export default plugin.defineWindow((ctx) => {
       console.error("opencode-free-limit: Tabs.Open failed", e)
     }
     Toast.Success(
-      "Лимит сброшен — продолжаем в новом чате",
-      account ? `Аккаунт: ${account}` : "Аккаунт переключён",
+      T("toast.limitResetNewTitle"),
+      account ? T("toast.limitResetNewDesc", { account }) : T("toast.accountSwitched"),
     )
     try {
       Notifications.Notify({
-        title: "Лимит сброшен",
-        body: account ? `Продолжаем с аккаунтом ${account}` : "Продолжаем в новом чате",
+        title: T("notify.resetTitle"),
+        body: account ? T("notify.resetBodyNew", { account }) : T("notify.resetBodyGeneric"),
+        sessionId: id,
+      })
+    } catch {}
+  }
+
+  // ---- same-chat reset announce: no new tab is opened, the current chat just continues ----
+  const announceSameChat = (id: string, account: string) => {
+    Toast.Success(
+      T("toast.limitResetSameTitle"),
+      account ? T("toast.limitResetSameDesc", { account }) : T("toast.accountSwitched"),
+    )
+    try {
+      Notifications.Notify({
+        title: T("notify.resetTitle"),
+        body: account ? T("notify.resetBodySame", { account }) : T("notify.resetBodyGeneric"),
         sessionId: id,
       })
     } catch {}
@@ -109,6 +170,25 @@ export default plugin.defineWindow((ctx) => {
   }
 
   // ---- state sync ----
+  const refreshContext = async (sessionID?: string) => {
+    const sid = String(sessionID ?? Sessions.Routed()?.id ?? "")
+    try {
+      const r = await Server.RpcAsync(RPC, "context", sid ? { sessionID: sid } : {})
+      if (!r.ok) return
+      const c = unwrap(r)
+      state.ctxSession = sid
+      state.ctxTokens = Number(c?.tokens ?? 0)
+      state.ctxLimit = Number(c?.limit ?? 0)
+      state.ctxPercent = Number(c?.percent ?? 0)
+      state.briefExists = !!c?.briefExists
+      state.briefChars = Number(c?.briefChars ?? 0)
+      state.briefTokens = Number(c?.briefTokens ?? 0)
+      state.briefSavedAt = Number(c?.briefSavedAt ?? 0)
+      state.briefSource = String(c?.briefSource ?? "none")
+      refreshUi()
+    } catch {}
+  }
+
   const refreshStatus = async (notify = false) => {
     try {
       const [stRes, acRes, setRes] = await Promise.all([
@@ -121,6 +201,8 @@ export default plugin.defineWindow((ctx) => {
         if (typeof s?.handoffBudgetChars === "number") state.handoffBudgetChars = s.handoffBudgetChars
         if (typeof s?.includeGitStatus === "boolean") state.includeGitStatus = s.includeGitStatus
         if (typeof s?.maxAutoResetChain === "number") state.maxAutoResetChain = s.maxAutoResetChain
+        if (typeof s?.singleChat === "boolean") state.singleChat = s.singleChat
+        if (typeof s?.cooldownMinutes === "number") state.cooldownMinutes = s.cooldownMinutes
       }
       if (stRes.ok) {
         const st = unwrap(stRes)
@@ -130,6 +212,8 @@ export default plugin.defineWindow((ctx) => {
           state.autoReset = st.autoReset
           if (auto.Get() !== st.autoReset) auto.Set(st.autoReset)
         }
+        if (typeof st?.singleChat === "boolean") state.singleChat = st.singleChat
+        if (typeof st?.cooldownMinutes === "number") state.cooldownMinutes = st.cooldownMinutes
       }
       if (acRes.ok) {
         const ac = unwrap(acRes)
@@ -139,39 +223,63 @@ export default plugin.defineWindow((ctx) => {
       }
       state.loaded = !!(stRes.ok || acRes.ok)
       refreshUi()
+      void refreshContext()
       if (notify && state.loaded)
-        Toast.Info("Список аккаунтов обновлён", state.active ? `Активен: ${state.active}` : "")
-      if (notify && !state.loaded) errorToast("Не удалось обновить список", stRes.error ?? acRes.error ?? "")
+        Toast.Info(T("toast.accountsRefreshed"), state.active ? T("toast.activeAccount", { account: state.active }) : "")
+      if (notify && !state.loaded) errorToast(T("toast.refreshFailed"), stRes.error ?? acRes.error ?? "")
     } catch (e) {
-      if (notify) errorToast("Не удалось обновить список", e)
+      if (notify) errorToast(T("toast.refreshFailed"), e)
     }
   }
+
+  // Refresh on server events, debounced.
+  const scheduleRefresh = () => {
+    if (refreshTimer) return
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null
+      void refreshStatus(false)
+    }, 700)
+  }
+  try {
+    Server.OnEvent("session.execution.", { allServers: true }).Connect(() => scheduleRefresh())
+  } catch {}
+  try {
+    Server.OnEvent("credential.", { allServers: true }).Connect(() => scheduleRefresh())
+  } catch {}
+  try {
+    setInterval(() => {
+      if (!state.loaded) return
+      void refreshContext()
+    }, 30_000)
+  } catch {}
 
   const applyAutoReset = async (enabled: boolean) => {
     auto.Set(enabled)
     state.autoReset = enabled
     refreshUi()
     const r = await Server.RpcAsync(RPC, "setAutoReset", { enabled })
-    if (!r.ok) errorToast("Не удалось сохранить настройку", r.error)
+    if (!r.ok) errorToast(T("toast.settingFailed"), r.error)
     return r.ok
   }
 
-  const applyHandoffSettings = async (patch: Record<string, any>, okTitle: string, okDetail?: string) => {
+  const applySettingsPatch = async (patch: Record<string, any>, okTitle: string, okDetail?: string) => {
     try {
       const r = await Server.RpcAsync(RPC, "setSettings", patch)
       if (!r.ok) {
-        errorToast("Не удалось сохранить настройку", r.error)
+        errorToast(T("toast.settingFailed"), r.error)
         return false
       }
       const s = unwrap(r)
       if (typeof s?.handoffBudgetChars === "number") state.handoffBudgetChars = s.handoffBudgetChars
       if (typeof s?.includeGitStatus === "boolean") state.includeGitStatus = s.includeGitStatus
       if (typeof s?.maxAutoResetChain === "number") state.maxAutoResetChain = s.maxAutoResetChain
+      if (typeof s?.singleChat === "boolean") state.singleChat = s.singleChat
+      if (typeof s?.cooldownMinutes === "number") state.cooldownMinutes = s.cooldownMinutes
       refreshUi()
       Toast.Info(okTitle, okDetail ?? "")
       return true
     } catch (e) {
-      errorToast("Не удалось сохранить настройку", e)
+      errorToast(T("toast.settingFailed"), e)
       return false
     }
   }
@@ -180,32 +288,52 @@ export default plugin.defineWindow((ctx) => {
     const next = !auto.Get()
     if (await applyAutoReset(next)) {
       Toast.Info(
-        next ? "Авто-сброс включён" : "Авто-сброс выключен",
-        next
-          ? "При лимите аккаунт сменится сам, новый чат откроется автоматически"
-          : "Сбрасывать лимит можно вручную через /reset-limit или кнопкой",
+        next ? T("toast.autoOnTitle") : T("toast.autoOffTitle"),
+        next ? (state.singleChat ? T("toast.autoOnDescSame") : T("toast.autoOnDescNew")) : T("toast.autoOffDesc"),
       )
     }
   }
 
+  const cooldownLabel = (minutes: number): string => {
+    if (!minutes) return T("cooldown.off")
+    if (minutes % 60 === 0) return T("cooldown.hours", { n: N(minutes / 60) })
+    return T("cooldown.minutes", { n: N(minutes) })
+  }
+
+  const accountLines = (accounts: any[]): string[] =>
+    accounts.map((a) => {
+      if (a.active) {
+        const tail = a.cooling ? ` · ${T("accounts.lineCoolingShort", { minutes: N(Number(a.cooldownLeftMin) || 0) })}` : ""
+        return `▶ ${a.label} — ${T("accounts.lineActive")}${tail}`
+      }
+      if (a.cooling) {
+        return `⏳ ${a.label} — ${T("accounts.lineCooling", {
+          time: D(Number(a.cooldownUntil) || Date.now(), "time"),
+          minutes: N(Number(a.cooldownLeftMin) || 0),
+        })}`
+      }
+      return `• ${a.label} — ${T("accounts.lineReady")}`
+    })
+
   const showAccounts = async () => {
     if (!state.loaded) await refreshStatus(false)
     const accounts: any[] = state.accounts ?? []
-    const lines = accounts.map((a) => `${a.active ? "▶ " : "• "}${a.label}${a.active ? " — активен" : ""}`)
+    const lines = accountLines(accounts)
+    const activeSuffix = state.active ? T("accounts.toastActiveSuffix", { account: state.active }) : ""
     Toast.Show({
-      title: `Аккаунты OpenCode: ${accounts.length}${state.active ? ` (активен ${state.active})` : ""}`,
-      description: lines.length ? lines.join("\n") : "Аккаунты не найдены",
+      title: T("accounts.toastTitle", { n: N(accounts.length), active: activeSuffix }),
+      description: lines.length ? lines.join("\n") : T("accounts.none"),
       persistent: true,
     })
   }
 
   const runReset = async (sessionID: string) => {
     if (!sessionID) {
-      errorToast("Нет открытого чата", "откройте чат и повторите")
+      errorToast(T("toast.noChatTitle"), T("toast.noChatDesc"))
       return
     }
     if (state.busy) {
-      Toast.Info("Сброс уже выполняется", "подождите пару секунд")
+      Toast.Info(T("toast.busyTitle"), T("toast.busyDesc"))
       return
     }
     state.busy = true
@@ -213,27 +341,118 @@ export default plugin.defineWindow((ctx) => {
     try {
       const res = await Server.RpcAsync(RPC, "reset", { sessionID, text: "" }, { timeout: 150 })
       if (!res.ok) {
-        errorToast("Не удалось сбросить лимит", res.error)
+        errorToast(T("toast.resetFailed"), res.error)
         return
       }
       const data = unwrap(res)
       if (data?.ok === false) {
-        errorToast("Не удалось сбросить лимит", data?.error)
+        errorToast(T("toast.resetFailed"), data?.error)
         return
       }
-      if (data?.sessionID) announceContinuation(String(data.sessionID), String(data?.account ?? ""))
+      if (data?.sessionID) {
+        if (data.sameChat) announceSameChat(String(data.sessionID), String(data?.account ?? ""))
+        else announceContinuation(String(data.sessionID), String(data?.account ?? ""))
+      }
       void refreshStatus(false)
     } catch (e) {
-      errorToast("Не удалось сбросить лимит", e)
+      errorToast(T("toast.resetFailed"), e)
     } finally {
       state.busy = false
       refreshUi()
     }
   }
 
+  const runRotate = async () => {
+    if (state.rotating) {
+      Toast.Info(T("toast.busyTitle"), T("toast.busyDesc"))
+      return
+    }
+    const routed = Sessions.Routed()
+    state.rotating = true
+    refreshUi()
+    try {
+      const res = await Server.RpcAsync(RPC, "rotate", routed?.id ? { sessionID: routed.id } : {}, { timeout: 60 })
+      if (!res.ok) {
+        errorToast(T("toast.rotateFailed"), res.error)
+        return
+      }
+      const data = unwrap(res)
+      if (data?.ok === false) {
+        errorToast(T("toast.rotateFailed"), data?.error)
+        return
+      }
+      Toast.Success(
+        T("toast.rotatedTitle"),
+        data?.account ? T("toast.rotatedDesc", { account: data.account }) : T("toast.accountSwitched"),
+      )
+      void refreshStatus(false)
+    } catch (e) {
+      errorToast(T("toast.rotateFailed"), e)
+    } finally {
+      state.rotating = false
+      refreshUi()
+    }
+  }
+
+  const fetchBrief = async (): Promise<any | null> => {
+    const sid = String(Sessions.Routed()?.id ?? "")
+    try {
+      const r = await Server.RpcAsync(RPC, "brief", sid ? { sessionID: sid } : {})
+      if (!r.ok) {
+        errorToast(T("toast.briefFailed"), r.error)
+        return null
+      }
+      const d = unwrap(r)
+      if (!d?.exists) {
+        Toast.Info(T("toast.briefMissingTitle"), T("toast.briefMissingDesc"))
+        return null
+      }
+      return d
+    } catch (e) {
+      errorToast(T("toast.briefFailed"), e)
+      return null
+    }
+  }
+
+  const showBrief = async () => {
+    const d = await fetchBrief()
+    if (!d) return
+    state.briefText = String(d.text ?? "")
+    refreshUi()
+    try {
+      Dialog.Open("brief")
+    } catch (e) {
+      console.error("opencode-free-limit: Dialog.Open failed", e)
+      try {
+        Toast.Show({
+          title: T("brief.title"),
+          description: state.briefText.slice(0, 1800),
+          persistent: true,
+          actions: [{ label: T("common.copy"), run: () => void copyBrief(), variant: "primary" }],
+        })
+      } catch {}
+    }
+  }
+
+  const copyBrief = async () => {
+    const d = await fetchBrief()
+    if (!d) return
+    const text = String(d.text ?? "")
+    try {
+      System.CopyText(text)
+    } catch (e) {
+      errorToast(T("toast.briefFailed"), e)
+      return
+    }
+    Toast.Success(
+      T("toast.briefCopiedTitle"),
+      T("toast.briefCopiedDesc", { chars: N(Number(d.chars) || text.length), tokens: N(Number(d.tokensEst) || 0) }),
+    )
+  }
+
   const addAccountFlow = async () => {
     if (state.adding) {
-      Toast.Info("Вход уже идёт", "подтвердите вход в браузере")
+      Toast.Info(T("toast.loginAlreadyTitle"), T("toast.loginAlreadyDesc"))
       return
     }
     state.adding = true
@@ -241,7 +460,7 @@ export default plugin.defineWindow((ctx) => {
     try {
       const started = await Server.RpcAsync(RPC, "addAccount", {})
       if (!started.ok) {
-        errorToast("Не удалось начать вход", started.error)
+        errorToast(T("toast.loginStartFailed"), started.error)
         return
       }
       const data = unwrap(started)
@@ -249,7 +468,7 @@ export default plugin.defineWindow((ctx) => {
       const url = String(data?.url ?? "")
       const instructions = String(data?.instructions ?? "")
       if (!attemptID) {
-        errorToast("Не удалось начать вход", "пустой attemptID")
+        errorToast(T("toast.loginStartFailed"), "empty attemptID")
         return
       }
 
@@ -261,8 +480,8 @@ export default plugin.defineWindow((ctx) => {
       } catch {}
 
       const waiting = Toast.Show({
-        title: "Добавление аккаунта OpenCode",
-        description: `${instructions ? instructions + ". " : ""}Страница входа открыта в браузере, код скопирован в буфер обмена. Жду подтверждения…`,
+        title: T("toast.loginWaitingTitle"),
+        description: `${instructions ? instructions + ". " : ""}${T("toast.loginWaitingDesc")}`,
         persistent: true,
       })
 
@@ -276,7 +495,7 @@ export default plugin.defineWindow((ctx) => {
         )
         if (!r.ok) {
           waiting.Dismiss()
-          errorToast("Не удалось дождаться входа", r.error)
+          errorToast(T("toast.loginWaitFailed"), r.error)
           return
         }
         result = unwrap(r)
@@ -285,20 +504,23 @@ export default plugin.defineWindow((ctx) => {
 
       if (result?.status === "complete") {
         waiting.Dismiss()
-        Toast.Success("Аккаунт добавлен", result.label ? `Активен: ${result.label}` : "Готово")
+        Toast.Success(
+          T("toast.accountAdded"),
+          result.label ? T("toast.accountAddedActive", { account: result.label }) : T("toast.done"),
+        )
       } else if (result?.status === "failed") {
         waiting.Dismiss()
-        errorToast("Вход не удался", result.message ?? "попробуйте ещё раз")
+        errorToast(T("toast.loginFailed"), result.message ?? T("toast.loginTryAgain"))
       } else {
         waiting.Update({
-          title: "Вход не завершён",
-          description: "Код истёк или вход не подтвердили. Запустите добавление аккаунта ещё раз.",
+          title: T("toast.loginIncompleteTitle"),
+          description: T("toast.loginIncompleteDesc"),
           variant: "error",
           persistent: true,
         })
       }
     } catch (e) {
-      errorToast("Не удалось добавить аккаунт", e)
+      errorToast(T("toast.addFailed"), e)
     } finally {
       state.adding = false
       void refreshStatus(false)
@@ -310,24 +532,23 @@ export default plugin.defineWindow((ctx) => {
     try {
       const r = await Server.RpcAsync(RPC, "disable", {})
       if (!r.ok) {
-        errorToast("Не удалось выключить плагин", r.error)
+        errorToast(T("toast.disableFailed"), r.error)
         return
       }
       const data = unwrap(r)
       if (data?.ok === false) {
-        errorToast("Не удалось выключить плагин", data?.error)
+        errorToast(T("toast.disableFailed"), data?.error)
         return
       }
       state.confirmDisable = false
       refreshUi()
       Toast.Show({
-        title: "Плагин выключается…",
-        description:
-          "Серверная часть отключится через пару секунд. Включить обратно: запустите scripts/toggle.ps1 из папки плагина или удалите \"-opencode-free-limit\" из plugins в opencode.json.",
+        title: T("toast.disablingTitle"),
+        description: T("toast.disablingDesc"),
         persistent: true,
       })
     } catch (e) {
-      errorToast("Не удалось выключить плагин", e)
+      errorToast(T("toast.disableFailed"), e)
     }
   }
 
@@ -335,34 +556,126 @@ export default plugin.defineWindow((ctx) => {
   try {
     Sessions.RoutedChanged.Connect(() => {
       void refreshStatus(false)
+      void refreshContext()
     })
   } catch {}
 
-  // ---- composer pill ----
+  // refresh everything when the interface language changes
+  try {
+    I18n.Changed.Connect(() => refreshUi())
+  } catch {}
+
+  // ---- modal dialog: the handoff brief ----
+  try {
+    ctx.AddDialog({
+      id: "brief",
+      title: T("brief.title"),
+      size: "large",
+      render: (view: any) =>
+        view.Memo("brief", changed.Version(), () =>
+          ui.col({ gap: 12 }, [
+            ui.code({ content: state.briefText || "", language: "markdown", wrap: true, maxLines: 30 }),
+            ui.row({ gap: 8, wrap: true }, [
+              ui.button({
+                text: T("common.copy"),
+                variant: "primary",
+                onPress: () => {
+                  void copyBrief()
+                },
+              }),
+              ui.button({
+                text: T("common.close"),
+                variant: "ghost",
+                onPress: () => {
+                  try {
+                    Dialog.Close()
+                  } catch {}
+                },
+              }),
+            ]),
+          ]),
+        ),
+    })
+  } catch (e) {
+    console.error("opencode-free-limit: AddDialog failed", e)
+  }
+
+  // ---- composer pill (context indicator + actions) ----
   try {
     pill = ctx.AddComposerPill({
       id: "free-limit",
       order: 10,
-      show: () => ({
-        label: state.busy ? "OpenCode Free…" : "OpenCode Free",
-        title: `Бесплатные модели OpenCode. Аккаунт: ${state.active || "неизвестен"}`,
-        rows: [
+      show: (props?: any) => {
+        const sid = String(props?.sessionId ?? "") || String(Sessions.Routed()?.id ?? "")
+        if (sid && sid !== state.ctxSession && sid !== ctxPending) {
+          ctxPending = sid
+          void refreshContext(sid).finally(() => {
+            if (ctxPending === sid) ctxPending = ""
+          })
+        }
+        const hasCtx = !!sid && state.ctxSession === sid && state.ctxTokens > 0
+        const pct = hasCtx && state.ctxLimit > 0 ? state.ctxPercent : 0
+        const label = state.busy
+          ? T("pill.resetting")
+          : pct > 0
+            ? T("pill.labelWithContext", { percent: N(pct) })
+            : T("pill.label")
+        const briefLine = state.briefExists
+          ? T("pill.briefDetail", { chars: N(state.briefChars), tokens: N(state.briefTokens) })
+          : undefined
+        const rows: any[] = [
           {
             id: "reset",
-            label: state.busy ? "Сброс лимита…" : "Сбросить лимит и продолжить",
-            detail: state.active || undefined,
+            label: state.busy ? T("settings.resetting") : T("pill.reset"),
+            detail: state.singleChat ? T("pill.resetSameDetail") : T("pill.resetNewDetail"),
             run: () => {
               const s = Sessions.Routed()
               if (!s) {
-                errorToast("Нет открытого чата", "откройте чат и повторите")
+                errorToast(T("toast.noChatTitle"), T("toast.noChatDesc"))
                 return
               }
               void runReset(s.id)
             },
           },
           {
+            id: "rotate",
+            label: state.rotating ? T("pill.rotating") : T("pill.rotate"),
+            detail: T("pill.rotateDetail"),
+            run: () => {
+              void runRotate()
+            },
+          },
+        ]
+        if (hasCtx) {
+          rows.push({
+            id: "context",
+            label: T("pill.contextLine", {
+              tokens: N(state.ctxTokens),
+              limit: state.ctxLimit > 0 ? N(state.ctxLimit) : "?",
+              percent: N(pct),
+            }),
+          })
+        }
+        rows.push({
+          id: "brief-show",
+          label: T("pill.showBrief"),
+          detail: briefLine,
+          run: () => {
+            void showBrief()
+          },
+        })
+        rows.push({
+          id: "brief-copy",
+          label: T("pill.copyBrief"),
+          detail: briefLine,
+          run: () => {
+            void copyBrief()
+          },
+        })
+        rows.push(
+          {
             id: "accounts",
-            label: `Аккаунты (${state.accountCount || "…"})`,
+            label: T("pill.accounts", { n: state.accountCount || "…" }),
             detail: state.active || undefined,
             run: () => {
               void showAccounts()
@@ -370,28 +683,33 @@ export default plugin.defineWindow((ctx) => {
           },
           {
             id: "add",
-            label: state.adding ? "Добавление аккаунта…" : "Добавить аккаунт…",
+            label: state.adding ? T("pill.adding") : T("pill.add"),
             run: () => {
               void addAccountFlow()
             },
           },
           {
             id: "auto",
-            label: `Авто-сброс: ${auto.Get() ? "вкл" : "выкл"}`,
-            detail: auto.Get() ? "сам сменит аккаунт" : "только вручную",
+            label: auto.Get() ? T("pill.autoOn") : T("pill.autoOff"),
+            detail: auto.Get() ? T("pill.autoOnDetail") : T("pill.autoOffDetail"),
             run: () => {
               void toggleAutoReset()
             },
           },
           {
             id: "settings",
-            label: "Настройки и аккаунты…",
+            label: T("pill.settings"),
             run: () => {
               Layout.OpenSettings("opencode-free-limit")
             },
           },
-        ],
-      }),
+        )
+        return {
+          label,
+          title: T("pill.title", { account: state.active || T("common.unknown") }),
+          rows,
+        }
+      },
     })
   } catch (e) {
     console.error("opencode-free-limit: AddComposerPill failed", e)
@@ -401,49 +719,79 @@ export default plugin.defineWindow((ctx) => {
   try {
     ctx.AddSettingsPage({
       id: "opencode-free-limit",
-      title: "OpenCode Free",
-      description: "Бесплатные модели OpenCode: аккаунты, лимиты, автопродолжение",
+      title: T("settings.title"),
+      description: T("settings.description"),
       render: (view: any) =>
         view.Memo("page", changed.Version(), () => {
           const accounts: any[] = state.accounts ?? []
           const accountRows = accounts.length
-            ? accounts.map((a) =>
-                ui.settingsRow(
-                  {
-                    id: "acc-" + a.id,
-                    title: a.label || a.id,
-                    description: a.active ? "Активный аккаунт" : "Резервный аккаунт",
-                  },
-                  ui.text(a.active ? "● активен" : "○ резерв", { color: "text-weak", noWrap: true }),
-                ),
-              )
+            ? accounts.map((a) => {
+                const cooling = !!a.cooling
+                let desc = T("accounts.readyDesc")
+                let badge = T("accounts.badgeReady")
+                if (a.active) {
+                  desc = T("accounts.activeDesc")
+                  badge = T("accounts.badgeActive")
+                }
+                if (cooling) {
+                  const left = N(Number(a.cooldownLeftMin) || 0)
+                  const when = D(Number(a.cooldownUntil) || Date.now(), "time")
+                  desc = T("accounts.coolingDesc", { time: when, minutes: left })
+                  if (a.active) badge = T("accounts.badgeCooling")
+                  else badge = `⏳ ${D(Number(a.cooldownUntil) || Date.now(), "time")}`
+                }
+                return ui.settingsRow(
+                  { id: "acc-" + a.id, title: a.label || a.id, description: desc },
+                  ui.text(badge, { color: "text-weak", noWrap: true }),
+                )
+              })
             : [
                 ui.settingsRow({
                   id: "acc-none",
-                  title: state.loaded ? "Аккаунты не найдены" : "Загрузка…",
-                  description: "Нажмите «Обновить» или «Добавить аккаунт»",
+                  title: state.loaded ? T("accounts.none") : "…",
+                  description: T("settings.refresh"),
                 }),
               ]
 
+          const briefDesc = state.briefExists
+            ? T("settings.briefInfoDesc", {
+                chars: N(state.briefChars),
+                tokens: N(state.briefTokens),
+                when: state.briefSavedAt ? D(state.briefSavedAt, "monthDayTime") : "",
+              })
+            : T("settings.briefInfoEmpty")
+
+          const budgetOptions = [
+            { v: 12000, tokens: "3.8k" },
+            { v: 24000, tokens: "7.5k" },
+            { v: 48000, tokens: "15k" },
+            { v: 110000, tokens: "34k" },
+          ].map((o) => ({
+            value: String(o.v),
+            label: T("settings.budgetOption", { chars: N(o.v), tokens: o.tokens }),
+          }))
+
           return ui.col({ gap: 16 }, [
-            ui.settingsList({ title: "Статус" }, [
+            ui.settingsList({ title: T("settings.statusSection") }, [
               ui.settingsRow(
                 {
                   id: "active-account",
-                  title: "Активный аккаунт OpenCode",
-                  description: state.active || "неизвестен — нажмите «Обновить»",
+                  title: T("settings.activeAccount"),
+                  description: state.active || T("settings.unknown"),
                 },
-                ui.text(`${state.accountCount || 0} акк.`, { color: "text-weak", noWrap: true }),
+                ui.text(T("settings.accountCount", { n: N(state.accountCount || 0) }), {
+                  color: "text-weak",
+                  noWrap: true,
+                }),
               ),
               ui.settingsRow(
                 {
                   id: "auto-reset",
-                  title: "Авто-сброс лимита",
-                  description:
-                    "При ошибке бесплатного лимита автоматически сменить аккаунт и открыть чат-продолжение",
+                  title: T("settings.autoReset"),
+                  description: state.singleChat ? T("settings.autoResetDescSame") : T("settings.autoResetDescNew"),
                 },
                 ui.checkbox({
-                  text: "Включён",
+                  text: T("common.enabled"),
                   checked: auto.Get(),
                   onChange: (e: any) => {
                     void applyAutoReset(!!e.checked)
@@ -453,20 +801,28 @@ export default plugin.defineWindow((ctx) => {
             ]),
             ui.row({ gap: 8, wrap: true }, [
               ui.button({
-                text: state.busy ? "Сброс…" : "Сбросить лимит и продолжить",
+                text: state.busy ? T("settings.resetting") : T("settings.resetButton"),
                 variant: "primary",
                 disabled: state.busy,
                 onPress: () => {
                   const s = Sessions.Routed()
                   if (!s) {
-                    errorToast("Нет открытого чата", "откройте чат и повторите")
+                    errorToast(T("toast.noChatTitle"), T("toast.noChatDesc"))
                     return
                   }
                   void runReset(s.id)
                 },
               }),
               ui.button({
-                text: state.adding ? "Ожидание входа…" : "Добавить аккаунт",
+                text: state.rotating ? T("settings.rotating") : T("settings.rotateButton"),
+                variant: "neutral",
+                disabled: state.rotating,
+                onPress: () => {
+                  void runRotate()
+                },
+              }),
+              ui.button({
+                text: state.adding ? T("settings.adding") : T("settings.addButton"),
                 variant: "neutral",
                 disabled: state.adding,
                 onPress: () => {
@@ -474,76 +830,127 @@ export default plugin.defineWindow((ctx) => {
                 },
               }),
               ui.button({
-                text: "Обновить",
+                text: T("settings.refresh"),
                 variant: "ghost",
                 onPress: () => {
                   void refreshStatus(true)
                 },
               }),
             ]),
-            ui.settingsList({ title: `Аккаунты OpenCode (${accounts.length})` }, accountRows),
-            ui.settingsList({ title: "Перенос контекста при сбросе" }, [
+            ui.settingsList({ title: T("settings.accountsSection", { n: N(accounts.length) }) }, accountRows),
+            ui.settingsList({ title: T("settings.continueSection") }, [
+              ui.settingsRow(
+                {
+                  id: "single-chat",
+                  title: T("settings.singleChatTitle"),
+                  description: T("settings.singleChatDesc"),
+                },
+                ui.checkbox({
+                  text: T("common.enabled"),
+                  checked: state.singleChat !== false,
+                  onChange: (e: any) => {
+                    const on = !!e.checked
+                    void applySettingsPatch(
+                      { singleChat: on },
+                      on ? T("toast.singleChatOn") : T("toast.singleChatOff"),
+                    )
+                  },
+                }),
+              ),
+              ui.settingsRow(
+                {
+                  id: "cooldown-minutes",
+                  title: T("settings.cooldownTitle"),
+                  description: T("settings.cooldownDesc"),
+                },
+                ui.select({
+                  value: String(state.cooldownMinutes ?? 480),
+                  options: COOLDOWN_OPTIONS.map((v) => ({ value: String(v), label: cooldownLabel(v) })),
+                  onChange: (e: any) => {
+                    const v = Number(e?.value ?? NaN)
+                    if (!Number.isFinite(v)) return
+                    void applySettingsPatch({ cooldownMinutes: v }, T("toast.cooldownSaved"), cooldownLabel(v))
+                  },
+                }),
+              ),
+            ]),
+            ui.settingsList({ title: T("settings.handoffSection") }, [
               ui.settingsRow(
                 {
                   id: "handoff-budget",
-                  title: "Размер конспекта",
-                  description:
-                    "Сброс переносит в новый чат компактный конспект (цель, сжатая история, последние реплики, файлы, git) вместо всей переписки — контекст не растёт от сброса к сбросу",
+                  title: T("settings.handoffBudgetTitle"),
+                  description: T("settings.handoffBudgetDesc"),
                 },
                 ui.select({
                   value: String(state.handoffBudgetChars || 24000),
-                  options: [
-                    { value: "12000", label: "12 000 знаков · ≈3.7k токенов" },
-                    { value: "24000", label: "24 000 знаков · ≈7.5k токенов" },
-                    { value: "48000", label: "48 000 знаков · ≈15k токенов" },
-                    { value: "110000", label: "110 000 знаков · ≈34k токенов" },
-                  ],
+                  options: budgetOptions,
                   onChange: (e: any) => {
                     const v = Number(e?.value ?? 0)
                     if (!v) return
-                    void applyHandoffSettings({ handoffBudgetChars: v }, "Размер конспекта сохранён", `${v.toLocaleString("ru-RU")} знаков`)
+                    void applySettingsPatch(
+                      { handoffBudgetChars: v },
+                      T("toast.budgetSaved"),
+                      T("settings.budgetOption", { chars: N(v), tokens: `${(v / 3.2 / 1000).toFixed(1)}k` }),
+                    )
                   },
                 }),
               ),
               ui.settingsRow(
                 {
                   id: "handoff-git",
-                  title: "Учитывать рабочую копию git",
-                  description: "Добавлять в конспект git status и git diff --stat каталога чата",
+                  title: T("settings.handoffGitTitle"),
+                  description: T("settings.handoffGitDesc"),
                 },
                 ui.checkbox({
-                  text: "Включён",
+                  text: T("common.enabled"),
                   checked: state.includeGitStatus !== false,
                   onChange: (e: any) => {
-                    void applyHandoffSettings({ includeGitStatus: !!e.checked }, e?.checked ? "Git-сводка включена" : "Git-сводка выключена")
+                    void applySettingsPatch(
+                      { includeGitStatus: !!e.checked },
+                      e?.checked ? T("settings.gitOn") : T("settings.gitOff"),
+                    )
                   },
                 }),
               ),
             ]),
-            ui.text(
-              "В чате: /reset-limit — сменить аккаунт и продолжить; /accounts — список; /add-account — войти в новый аккаунт; /auto-reset on|off — авто-сброс. Кнопка «OpenCode Free» над полем ввода открывает те же действия.",
-              { color: "text-weak", size: 12 },
-            ),
-            ui.text(
-              "Переключатель в Settings → Plugins умеет отключать только интерфейс этого плагина. Полное выключение (интерфейс + сервер, команды и авто-сброс):",
-              { color: "text-weak", size: 12 },
-            ),
+            ui.settingsList({ title: T("settings.briefSection") }, [
+              ui.settingsRow(
+                { id: "brief-info", title: T("settings.briefInfoTitle"), description: briefDesc },
+                ui.row({ gap: 8, wrap: true }, [
+                  ui.button({
+                    text: T("pill.showBrief"),
+                    variant: "neutral",
+                    size: "small",
+                    onPress: () => {
+                      void showBrief()
+                    },
+                  }),
+                  ui.button({
+                    text: T("pill.copyBrief"),
+                    variant: "ghost",
+                    size: "small",
+                    onPress: () => {
+                      void copyBrief()
+                    },
+                  }),
+                ]),
+              ),
+            ]),
+            ui.text(T("settings.help"), { color: "text-weak", size: 12 }),
+            ui.text(T("settings.disableHint"), { color: "text-weak", size: 12 }),
             state.confirmDisable
               ? ui.col({ gap: 8 }, [
-                  ui.text(
-                    "Плагин будет отключён полностью: авто-сброс, /reset-limit и все кнопки перестанут работать до включения обратно. Включить обратно можно через scripts/toggle.ps1 из папки плагина или удалив \"-opencode-free-limit\" из plugins в opencode.json.",
-                    { size: 12 },
-                  ),
+                  ui.text(T("settings.confirmDisableText"), { size: 12 }),
                   ui.row({ gap: 8, wrap: true }, [
                     ui.button({
-                      text: "Да, выключить полностью",
+                      text: T("settings.confirmDisableButton"),
                       variant: "danger",
                       onPress: () => {
                         void disablePluginCompletely()
                       },
                     }),
                     ui.button({
-                      text: "Отмена",
+                      text: T("settings.cancel"),
                       variant: "ghost",
                       onPress: () => {
                         state.confirmDisable = false
@@ -554,7 +961,7 @@ export default plugin.defineWindow((ctx) => {
                 ])
               : ui.row({ gap: 8, wrap: true }, [
                   ui.button({
-                    text: "Выключить плагин полностью…",
+                    text: T("settings.disableButton"),
                     variant: "danger",
                     onPress: () => {
                       state.confirmDisable = true
@@ -573,13 +980,12 @@ export default plugin.defineWindow((ctx) => {
   try {
     ctx.AddSetting({
       id: "auto-reset",
-      title: "Авто-сброс лимита OpenCode",
-      description:
-        "При ошибке бесплатного лимита автоматически сменить аккаунт и продолжить диалог в новом чате",
+      title: T("setting.autoResetTitle"),
+      description: T("setting.autoResetDesc"),
       render: (view: any) =>
         view.Memo("auto-reset", auto.Version(), () =>
           ui.checkbox({
-            text: "Включён",
+            text: T("common.enabled"),
             checked: auto.Get(),
             onChange: (e: any) => {
               void applyAutoReset(!!e.checked)
@@ -594,8 +1000,8 @@ export default plugin.defineWindow((ctx) => {
   // ---- slash commands ----
   ctx.AddCommand({
     id: "accounts",
-    title: "OpenCode: аккаунты бесплатной модели",
-    description: "Показать все добавленные аккаунты и активный",
+    title: T("cmd.accounts.title"),
+    description: T("cmd.accounts.desc"),
     slash: { name: "accounts" },
     run: async () => {
       await showAccounts()
@@ -604,8 +1010,8 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "add-account",
-    title: "OpenCode: добавить аккаунт",
-    description: "Войти в новый аккаунт по коду устройства",
+    title: T("cmd.addAccount.title"),
+    description: T("cmd.addAccount.desc"),
     slash: { name: "add-account" },
     run: async () => {
       await addAccountFlow()
@@ -614,8 +1020,8 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "auto-reset",
-    title: "OpenCode: авто-сброс лимита",
-    description: "Включить или выключить автоматическую смену аккаунта при лимите",
+    title: T("cmd.autoReset.title"),
+    description: T("cmd.autoReset.desc"),
     slash: { name: "auto-reset", arguments: true },
     run: async (input?: string) => {
       const arg = String(input ?? "").trim().toLowerCase()
@@ -625,32 +1031,50 @@ export default plugin.defineWindow((ctx) => {
       else enabled = !enabled
       if (await applyAutoReset(enabled))
         Toast.Info(
-          enabled ? "Авто-сброс включён" : "Авто-сброс выключен",
-          enabled
-            ? "При лимите аккаунт сменится сам, новый чат откроется автоматически"
-            : "Сбрасывать лимит можно вручную через /reset-limit или кнопкой",
+          enabled ? T("toast.autoOnTitle") : T("toast.autoOffTitle"),
+          enabled ? (state.singleChat ? T("toast.autoOnDescSame") : T("toast.autoOnDescNew")) : T("toast.autoOffDesc"),
         )
+    },
+  })
+
+  ctx.AddCommand({
+    id: "rotate-account",
+    title: T("cmd.rotate.title"),
+    description: T("cmd.rotate.desc"),
+    slash: { name: "rotate-account" },
+    run: async () => {
+      await runRotate()
+    },
+  })
+
+  ctx.AddCommand({
+    id: "brief",
+    title: T("cmd.brief.title"),
+    description: T("cmd.brief.desc"),
+    slash: { name: "brief" },
+    run: async () => {
+      await showBrief()
     },
   })
 
   // ---- palette commands ----
   ctx.AddCommand({
     id: "reset",
-    title: "OpenCode: сбросить лимит и продолжить",
-    description: "Сменить аккаунт и открыть новый чат с перенесённой историей",
+    title: T("cmd.reset.title"),
+    description: T("cmd.reset.desc"),
     bind: "mod+alt+r",
     requiresSession: true,
     run: async () => {
       const routed = Sessions.Routed()
-      if (!routed) return errorToast("Нет открытого чата", "откройте чат и повторите")
+      if (!routed) return errorToast(T("toast.noChatTitle"), T("toast.noChatDesc"))
       await runReset(routed.id)
     },
   })
 
   ctx.AddCommand({
     id: "disable",
-    title: "OpenCode Free: выключить плагин полностью",
-    description: "Отключить и интерфейс, и серверную часть (добавляет -opencode-free-limit в plugins в opencode.json)",
+    title: T("cmd.disable.title"),
+    description: T("cmd.disable.desc"),
     run: async () => {
       await disablePluginCompletely()
     },
@@ -658,8 +1082,8 @@ export default plugin.defineWindow((ctx) => {
 
   ctx.AddCommand({
     id: "settings",
-    title: "OpenCode Free: настройки и аккаунты",
-    description: "Открыть страницу настроек OpenCode Free",
+    title: T("cmd.settings.title"),
+    description: T("cmd.settings.desc"),
     bind: "mod+alt+a",
     run: () => {
       void refreshStatus(false)
