@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate JSON files
+        run: |
+          for f in package.json settings.example.json .gitignore; do :; done
+          python3 - <<'PY'
+          import json, pathlib, sys
+          bad = False
+          for name in ("package.json", "settings.example.json"):
+              p = pathlib.Path(name)
+              try:
+                  json.loads(p.read_text(encoding="utf-8"))
+                  print(f"OK   {name}")
+              except Exception as e:
+                  bad = True
+                  print(f"FAIL {name}: {e}")
+          sys.exit(1 if bad else 0)
+          PY
+
+      - name: Validate manifest and manifest references
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          toml = pathlib.Path("plugin.toml").read_text(encoding="utf-8")
+          need = ['id = "opencode-free-limit"', 'entry = "init.ts"', 'contract = "1.22"', 'name = "auto-reset"']
+          for n in need:
+              if n not in toml:
+                  print("manifest missing:", n); sys.exit(1)
+          for f in ("index.ts", "init.ts", "plugin.toml", "scripts/toggle.ps1"):
+              if not pathlib.Path(f).exists():
+                  print("missing file:", f); sys.exit(1)
+          print("manifest OK")
+          PY
+
+      - name: Validate banner SVG is well-formed XML
+        run: python3 -c "import xml.dom.minidom as m; m.parse('assets/banner.svg'); print('banner OK')"
+
+      - name: Check PowerShell scripts parse (Windows PowerShell 5.1 compatible syntax)
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($f in @("scripts/toggle.ps1", "scripts/install.ps1")) {
+            $tokens = $null; $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) { $failed = $true; $errors | ForEach-Object { Write-Host "::error file=$f::$($_.Message)" } }
+            else { Write-Host "OK   $f" }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Transpile TypeScript plugin sources
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Bun transpile check
+        run: |
+          bun -e '
+            import { readFileSync } from "node:fs";
+            const t = new Bun.Transpiler({ loader: "ts" });
+            for (const p of ["index.ts", "init.ts"]) {
+              t.transformSync(readFileSync(p, "utf8"));
+              console.log("TRANSPILE OK", p);
+            }
+          '
+
+      - name: Test full-disable config editing helper
+        run: |
+          python3 - <<'PY'
+          import pathlib, re
+          src = pathlib.Path("scripts/toggle.ps1").read_text(encoding="utf-8")
+          assert "opencode.json.bak-toggle-" in src
+          assert "Strip-JsonComments" in src
+          print("toggle helper sanity OK")
+          PY
