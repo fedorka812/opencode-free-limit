@@ -10,11 +10,10 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Validate JSON files
         run: |
-          for f in package.json settings.example.json .gitignore; do :; done
           python3 - <<'PY'
           import json, pathlib, sys
           bad = False
@@ -75,12 +74,31 @@ jobs:
             }
           '
 
-      - name: Test full-disable config editing helper
+      - name: Test full-disable config editing helper (add / remove round-trip, JSONC, no plugins key)
+        shell: pwsh
         run: |
-          python3 - <<'PY'
-          import pathlib, re
-          src = pathlib.Path("scripts/toggle.ps1").read_text(encoding="utf-8")
-          assert "opencode.json.bak-toggle-" in src
-          assert "Strip-JsonComments" in src
-          print("toggle helper sanity OK")
-          PY
+          $script = (Resolve-Path "scripts/toggle.ps1").Path
+          $dir = Join-Path $env:RUNNER_TEMP "toggle-tests"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          $cases = @{
+            "empty-array"   = "{`n  `"plugins`": [],`n  `"x`": 1`n}"
+            "non-empty"     = "{`n  `"plugins`": [`n    `"a`",`n    `"b`"`n  ],`n  `"x`": 1`n}"
+            "no-plugins"    = "{`n  `"x`": 1`n}`n"
+            "with-comments" = "{`n  // note`n  `"plugins`": [`n    `"a`", // first`n    `"b`"`n  ],`n  `"x`": 1`n}"
+          }
+          $failed = $false
+          foreach ($name in $cases.Keys) {
+            $f = Join-Path $dir "$name.json"
+            [IO.File]::WriteAllText($f, $cases[$name])
+            & $script -Off -Config $f | Out-Null
+            $off = [IO.File]::ReadAllText($f)
+            if (-not $off.Contains('"-opencode-free-limit"')) { Write-Host "::error file=scripts/toggle.ps1::[$name] -Off did not add the entry"; $failed = $true }
+            & $script -On -Config $f | Out-Null
+            $on = [IO.File]::ReadAllText($f)
+            if ($on.Contains('"-opencode-free-limit"')) { Write-Host "::error file=scripts/toggle.ps1::[$name] -On did not remove the entry"; $failed = $true }
+            $stripped = [regex]::Replace($on, '(?m)^\s*//.*$', '')
+            try { $null = $stripped | ConvertFrom-Json } catch { Write-Host "::error file=scripts/toggle.ps1::[$name] invalid JSON after round-trip"; $failed = $true }
+            if ($name -ne "no-plugins" -and $on -ne $cases[$name]) { Write-Host "::error file=scripts/toggle.ps1::[$name] round-trip changed the file"; $failed = $true }
+            Write-Host "OK   $name"
+          }
+          if ($failed) { exit 1 }
