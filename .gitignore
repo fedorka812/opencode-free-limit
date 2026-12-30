@@ -2,6 +2,7 @@
 settings.json
 auto-reset.json
 reset-limit.log
+last-handoff.md
 *.log
 *.bak-*
 opencode.json.bak-*

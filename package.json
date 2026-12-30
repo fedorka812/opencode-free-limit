@@ -1,7 +1,7 @@
 {
   "name": "opencode-free-limit",
-  "version": "2.1.0",
-  "description": "OpenCode Desktop plugin: switch OpenCode accounts on free-model limit, carry chat context into a continuation chat, add accounts and auto-reset.",
+  "version": "2.2.0",
+  "description": "OpenCode Desktop plugin: switch OpenCode accounts on free-model limit, hand over a compact fixed-size brief in a continuation chat, add accounts and auto-reset.",
   "type": "module",
   "license": "MIT",
   "author": "fedorka812",

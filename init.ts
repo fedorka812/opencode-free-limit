@@ -42,6 +42,9 @@ export default plugin.defineWindow((ctx) => {
     busy: false,
     adding: false,
     confirmDisable: false,
+    handoffBudgetChars: 24000,
+    includeGitStatus: true,
+    maxAutoResetChain: 0,
   }
   const announced = new Set<string>()
   let pill: any = null
@@ -108,10 +111,17 @@ export default plugin.defineWindow((ctx) => {
   // ---- state sync ----
   const refreshStatus = async (notify = false) => {
     try {
-      const [stRes, acRes] = await Promise.all([
+      const [stRes, acRes, setRes] = await Promise.all([
         Server.RpcAsync(RPC, "status", {}),
         Server.RpcAsync(RPC, "accounts", {}),
+        Server.RpcAsync(RPC, "getSettings", {}),
       ])
+      if (setRes.ok) {
+        const s = unwrap(setRes)
+        if (typeof s?.handoffBudgetChars === "number") state.handoffBudgetChars = s.handoffBudgetChars
+        if (typeof s?.includeGitStatus === "boolean") state.includeGitStatus = s.includeGitStatus
+        if (typeof s?.maxAutoResetChain === "number") state.maxAutoResetChain = s.maxAutoResetChain
+      }
       if (stRes.ok) {
         const st = unwrap(stRes)
         state.active = String(st?.active ?? state.active)
@@ -144,6 +154,26 @@ export default plugin.defineWindow((ctx) => {
     const r = await Server.RpcAsync(RPC, "setAutoReset", { enabled })
     if (!r.ok) errorToast("Не удалось сохранить настройку", r.error)
     return r.ok
+  }
+
+  const applyHandoffSettings = async (patch: Record<string, any>, okTitle: string, okDetail?: string) => {
+    try {
+      const r = await Server.RpcAsync(RPC, "setSettings", patch)
+      if (!r.ok) {
+        errorToast("Не удалось сохранить настройку", r.error)
+        return false
+      }
+      const s = unwrap(r)
+      if (typeof s?.handoffBudgetChars === "number") state.handoffBudgetChars = s.handoffBudgetChars
+      if (typeof s?.includeGitStatus === "boolean") state.includeGitStatus = s.includeGitStatus
+      if (typeof s?.maxAutoResetChain === "number") state.maxAutoResetChain = s.maxAutoResetChain
+      refreshUi()
+      Toast.Info(okTitle, okDetail ?? "")
+      return true
+    } catch (e) {
+      errorToast("Не удалось сохранить настройку", e)
+      return false
+    }
   }
 
   const toggleAutoReset = async () => {
@@ -452,6 +482,44 @@ export default plugin.defineWindow((ctx) => {
               }),
             ]),
             ui.settingsList({ title: `Аккаунты OpenCode (${accounts.length})` }, accountRows),
+            ui.settingsList({ title: "Перенос контекста при сбросе" }, [
+              ui.settingsRow(
+                {
+                  id: "handoff-budget",
+                  title: "Размер конспекта",
+                  description:
+                    "Сброс переносит в новый чат компактный конспект (цель, сжатая история, последние реплики, файлы, git) вместо всей переписки — контекст не растёт от сброса к сбросу",
+                },
+                ui.select({
+                  value: String(state.handoffBudgetChars || 24000),
+                  options: [
+                    { value: "12000", label: "12 000 знаков · ≈3.7k токенов" },
+                    { value: "24000", label: "24 000 знаков · ≈7.5k токенов" },
+                    { value: "48000", label: "48 000 знаков · ≈15k токенов" },
+                    { value: "110000", label: "110 000 знаков · ≈34k токенов" },
+                  ],
+                  onChange: (e: any) => {
+                    const v = Number(e?.value ?? 0)
+                    if (!v) return
+                    void applyHandoffSettings({ handoffBudgetChars: v }, "Размер конспекта сохранён", `${v.toLocaleString("ru-RU")} знаков`)
+                  },
+                }),
+              ),
+              ui.settingsRow(
+                {
+                  id: "handoff-git",
+                  title: "Учитывать рабочую копию git",
+                  description: "Добавлять в конспект git status и git diff --stat каталога чата",
+                },
+                ui.checkbox({
+                  text: "Включён",
+                  checked: state.includeGitStatus !== false,
+                  onChange: (e: any) => {
+                    void applyHandoffSettings({ includeGitStatus: !!e.checked }, e?.checked ? "Git-сводка включена" : "Git-сводка выключена")
+                  },
+                }),
+              ),
+            ]),
             ui.text(
               "В чате: /reset-limit — сменить аккаунт и продолжить; /accounts — список; /add-account — войти в новый аккаунт; /auto-reset on|off — авто-сброс. Кнопка «OpenCode Free» над полем ввода открывает те же действия.",
               { color: "text-weak", size: 12 },

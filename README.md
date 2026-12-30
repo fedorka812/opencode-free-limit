@@ -7,14 +7,14 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.1.0-orange">
+  <img alt="version" src="https://img.shields.io/badge/version-2.2.0-orange">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="OpenCode Desktop" src="https://img.shields.io/badge/OpenCode-Desktop-6c5ce7">
   <img alt="plugin API" src="https://img.shields.io/badge/plugin%20API-1.22-blue">
   <img alt="platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey">
 </p>
 
-**OpenCode Free Unlimited** is a local plugin for [OpenCode Desktop](https://opencode.ai) that makes free models feel unlimited: when the free quota of the current OpenCode account runs out, the plugin switches to the next signed-in account and continues the conversation in a fresh chat with the context carried over — with one click or fully automatically.
+**OpenCode Free Unlimited** is a local plugin for [OpenCode Desktop](https://opencode.ai) that makes free models feel unlimited: when the free quota of the current OpenCode account runs out, the plugin switches to the next signed-in account and continues the conversation in a fresh chat with a compact handoff brief — with one click or fully automatically.
 
 > One plugin folder, no proxy, no external servers, no telemetry. Everything runs inside OpenCode with your own signed-in accounts.
 
@@ -22,7 +22,8 @@
 
 ## Features
 
-- **One-click reset & continue** — composer pill **OpenCode Free** → *Сбросить лимит и продолжить*, or `/reset-limit [text]`. The plugin rotates the active OpenCode credential, waits for the model catalog to reload, creates a continuation chat `Old title — продолжение HH:MM · account`, copies the dialogue as text, keeps the same model/agent and sends your message there.
+- **One-click reset & continue** — composer pill **OpenCode Free** → *Сбросить лимит и продолжить*, or `/reset-limit [text]`. The plugin rotates the active OpenCode credential, waits for the model catalog to reload, creates a continuation chat `Old title — продолжение HH:MM · account`, keeps the same model/agent and sends your message there.
+- **Smart fixed-size handoff instead of a context bomb** — the continuation chat gets a compact brief (goal, state/summary, latest turns, touched files, `git status`) stored as a session instruction block `<context key="opencode-free-limit.handoff">`, not the whole chat history as one giant user message. The first request of the new chat stays small and the brief does not grow from reset to reset: a chain of 6 resets stays at the same size (~14 000 chars / ~4.4k tokens in the test, versus 110 000-char transcripts). Size and git inclusion are configurable in **Settings → OpenCode Free**.
 - **Auto-reset** — a `retry` hook watches for `provider.free-limit` errors on the `opencode` provider, cancels the useless retry and runs the same flow automatically. The number of chained auto-resets is bounded (defaults to the number of accounts).
 - **Account pool** — works with every OpenCode account already signed in. Duplicate credentials of the same account are collapsed; stale logins can be skipped.
 - **Add accounts from the UI** — *Добавить аккаунт…* runs the official OpenCode device-code login, opens the browser, copies the code and waits for confirmation. Also available as `/add-account` and as an RPC (`addAccount` / `waitAccount`).
@@ -41,16 +42,32 @@ flowchart LR
     B -- no --> D[/reset-limit or pill button/]
     D --> C
     C --> E[Wait 2.5 s for model catalog]
-    E --> F[Collect text transcript]
+    E --> F[Build compact handoff brief]
     F --> G[Create continuation chat + same model/agent]
-    G --> H[Send handoff prompt]
+    G --> H[Store brief as context block + send prompt]
 ```
 
 1. The next valid OAuth credential of the `opencode` integration is chosen (one per account, in the order defined by `settings.json`).
 2. `ctx.credential.activate` switches the active account; the plugin waits 2.5 s so the model catalog is refreshed and the first prompt does not hit “Model unavailable”.
-3. The current chat is converted into a compact text transcript (user, assistant and compaction messages; tool output is not copied; default cap is 110 000 characters).
-4. A new chat is created with the title `«Old title» — продолжение HH:MM · account`, the same model/agent/variant is selected and the transcript plus the user's message is sent there.
+3. A compact handoff brief is assembled from the source chat (budget 4 000–110 000 chars, default 24 000):
+   - **Goal and key context** — the previous brief's goal, or `## Objective` from OpenCode's latest compaction summary, or the last user request in an uncompacted chat;
+   - **State of work** — the compaction summary with its head and tail kept (Current Work / Next Move live there), or the previous brief's state for a chained continuation;
+   - **Latest messages** — the newest user/assistant text replies (and turns after the last compaction), clipped to fill the remaining budget, oldest dropped first; tool output and reasoning are never copied;
+   - **Files touched** — the working set of file paths from tool calls (project-relative);
+   - **Working copy** — `git status --short --branch` and `git diff --stat` of the session directory (optional).
+4. The brief is stored as the session instruction entry `opencode-free-limit.handoff` (rendered as `<context key="opencode-free-limit.handoff">`) and a copy is written to `last-handoff.md` next to the plugin. The new chat is created with the title `«Old title» — продолжение HH:MM · account`, the same model/agent/variant is selected, and a short prompt is sent there: your message, or "continue from where we stopped" — the brief is **not** duplicated into the user message.
 5. **The old chat is left untouched.** The free limit is bound server-side to the chat session, so writing anything into the old chat wakes its stuck runner and shows the limit error again. The continuation chat is the way to keep working; the old chat simply stays as history.
+
+### Why the context no longer explodes
+
+| | Old (v2.0–2.1) | New (v2.2) |
+| --- | --- | --- |
+| Where the history goes | One huge user message | Session instruction block (system context) |
+| Size per reset | Up to 110 000 chars, copied in full every time | Fixed budget, default 24 000 chars (~7.5k tokens), typical brief 12–17k chars |
+| Chained resets | Each continuation carries the previous text again → grows | Brief is rebuilt: goal + state + latest turns within the same budget → stable |
+| Old history | All text turns (assistant replies only, tool output excluded) | Compaction summary (head+tail) or previous brief + latest turns; tool output still excluded |
+| Files / repo state | Not included | Touched files list + `git status` / `git diff --stat` |
+| What the model can always do | — | Re-read files on disk or ask the user when details are missing |
 
 ## Requirements
 
@@ -107,7 +124,8 @@ Copy `settings.example.json` to `settings.json` in the plugin folder and edit it
 {
   "accountOrder": ["first@example.com", "second@example.com"],
   "skipCredentials": ["cred_stale_login_id"],
-  "maxTranscriptChars": 110000
+  "handoffBudgetChars": 24000,
+  "includeGitStatus": true
 }
 ```
 
@@ -115,10 +133,11 @@ Copy `settings.example.json` to `settings.json` in the plugin folder and edit it
 | --- | --- | --- |
 | `accountOrder` | `string[]` | Preferred rotation order (account labels, e.g. emails). Accounts not listed are appended in OpenCode's order. |
 | `skipCredentials` | `string[]` | Credential IDs to ignore (for example an old login of an account that has a newer credential). |
-| `maxTranscriptChars` | `number` | Maximum number of characters of chat history carried into the continuation chat. Default `110000`. |
+| `handoffBudgetChars` | `number` | Upper bound for the handoff brief in characters (4 000–110 000). Default `24000`. Also editable in **Settings → OpenCode Free → Размер конспекта**. |
+| `includeGitStatus` | `boolean` | Include `git status --short --branch` and `git diff --stat` of the session directory into the brief. Default `true`. |
 | `maxAutoResetChain` | `number` | How many automatic resets may chain from one chat. Defaults to the number of accounts. |
 
-`auto-reset.json` stores the auto-reset toggle (`{ "enabled": true | false }`, default `true` when the file is absent). `reset-limit.log` is a local plain-text log of plugin actions.
+`settings.json` is optional — the plugin works with defaults and writes the file when you change handoff options in the UI. `auto-reset.json` stores the auto-reset toggle (`{ "enabled": true | false }`, default `true` when the file is absent). `reset-limit.log` is a local plain-text log of plugin actions, `last-handoff.md` is a copy of the last brief that was handed over.
 
 ## Usage
 
@@ -127,7 +146,7 @@ Copy `settings.example.json` to `settings.json` in the plugin folder and edit it
 | Composer pill **OpenCode Free** | *Сбросить лимит и продолжить* · *Аккаунты (N)* · *Добавить аккаунт…* · *Авто-сброс: вкл/выкл* · *Настройки и аккаунты…* |
 | Slash commands | `/reset-limit [text]` — rotate and continue · `/accounts` — show accounts · `/add-account` — device-code login · `/auto-reset on\|off` — toggle auto-reset |
 | Command palette | **OpenCode: сбросить лимит и продолжить** (`mod+alt+r`) · **OpenCode Free: настройки и аккаунты** (`mod+alt+a`) · **OpenCode Free: выключить плагин полностью** |
-| Settings | **Settings → OpenCode Free** — full page with account list, buttons, auto-reset and full disable · **Settings → Plugins** checkbox for auto-reset |
+| Settings | **Settings → OpenCode Free** — full page with account list, buttons, auto-reset, handoff settings (brief size, git status) and full disable · **Settings → Plugins** checkbox for auto-reset |
 | Auto-reset | On a `provider.free-limit` error the plugin switches account and opens the continuation chat automatically, then shows a toast and a system notification |
 
 > **Tip:** keep 3–5 accounts signed in. Free quotas are usually restored after a few hours, so an account that hit its limit earlier in the day becomes available again for the next rotation.
@@ -169,16 +188,17 @@ Disable the plugin, then delete the folder `~/.config/opencode/plugins/opencode-
 
 | File | Purpose |
 | --- | --- |
-| `index.ts` | Server half: `/reset-limit` command, RPC `opencode-free-limit` (`accounts`, `status`, `setAutoReset`, `reset`, `addAccount`, `waitAccount`, `disable`), `retry` hook / auto-reset, transcript handoff, credential rotation, proxy-env cleanup, full-disable config edit. |
+| `index.ts` | Server half: `/reset-limit` command, RPC `opencode-free-limit` (`accounts`, `status`, `setAutoReset`, `getSettings`, `setSettings`, `reset`, `addAccount`, `waitAccount`, `disable`), `retry` hook / auto-reset, smart handoff brief + instruction entry, credential rotation, proxy-env cleanup, full-disable config edit. |
 | `init.ts` | Desktop GUI half: composer pill, Settings page, Settings → Plugins checkbox, slash commands, palette commands, continuation-chat auto-open, toasts and notifications. |
 | `plugin.toml` | GUI manifest: `id = "opencode-free-limit"`, contract `1.22`, entry `init.ts`, store `auto-reset`, capability `server-rpc`. |
 | `scripts/toggle.ps1`, `toggle.cmd` | Full enable/disable helper for `opencode.json` (Windows). |
 | `scripts/install.ps1` | Copies the plugin files into `~/.config/opencode/plugins/opencode-free-limit` (Windows). |
 | `settings.example.json` | Example of the optional per-user `settings.json`. |
 | `auto-reset.json` | Runtime toggle, created/updated by the plugin (git-ignored). |
+| `last-handoff.md` | Copy of the last handoff brief written into a continuation chat (git-ignored) — inspect it to see exactly what was transferred. |
 | `reset-limit.log` | Local runtime log (git-ignored). |
 
-Runtime files (`settings.json`, `auto-reset.json`, `reset-limit.log`, `*.bak-*`) are git-ignored and never published.
+Runtime files (`settings.json`, `auto-reset.json`, `reset-limit.log`, `last-handoff.md`, `*.bak-*`) are git-ignored and never published.
 
 ## Troubleshooting
 

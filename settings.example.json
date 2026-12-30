@@ -5,6 +5,7 @@
     "third@example.com"
   ],
   "skipCredentials": [],
-  "maxTranscriptChars": 110000,
+  "handoffBudgetChars": 24000,
+  "includeGitStatus": true,
   "maxAutoResetChain": 3
 }

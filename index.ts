@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin"
 import { Rpc } from "@opencode/plugin/rpc"
+import { execFileSync } from "node:child_process"
 import { appendFileSync, copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
@@ -10,9 +11,9 @@ import { fileURLToPath } from "node:url"
 // What it does
 //   /reset-limit [text]  switches the active OpenCode credential to the next valid oauth account,
 //                        waits for the model catalog to settle, creates a continuation chat with a
-//                        compact text transcript of the current chat and sends the user's text there.
-//                        The old chat is left untouched: any new item wakes its stuck runner and shows
-//                        the free-limit error again.
+//                        compact handoff brief (smart handoff, bounded in size) and sends the user's
+//                        text there. The old chat is left untouched: any new item wakes its stuck
+//                        runner and shows the free-limit error again.
 //   auto-reset           a retry hook watches for provider.free-limit on the opencode provider and runs
 //                        the same flow automatically (toggle in auto-reset.json / GUI).
 //   RPC opencode-free-limit — used by the GUI half:
@@ -24,7 +25,9 @@ const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
 const LOG_PATH = join(PLUGIN_DIR, "reset-limit.log")
 const AUTO_FILE = join(PLUGIN_DIR, "auto-reset.json")
 const SETTINGS_FILE = join(PLUGIN_DIR, "settings.json")
-const MAX_TRANSCRIPT_CHARS_DEFAULT = 110000
+const HANDOFF_BUDGET_DEFAULT = 24000
+const HANDOFF_BUDGET_MIN = 4000
+const HANDOFF_BUDGET_MAX = 110000
 const PROXY_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
 
 type PluginSettings = {
@@ -32,11 +35,25 @@ type PluginSettings = {
   accountOrder?: string[]
   /** Credential ids that must be ignored (e.g. a stale login of an account that has a newer one). */
   skipCredentials?: string[]
-  /** How many characters of chat history to carry into the continuation chat. */
+  /** Upper bound for the handoff brief (characters) written into the continuation chat. Default 24000. */
+  handoffBudgetChars?: number
+  /** Include `git status` + `git diff --stat` of the session directory into the brief. Default true. */
+  includeGitStatus?: boolean
+  /** Legacy (v2.0–2.1) transcript cap; kept only for backwards compatibility. */
   maxTranscriptChars?: number
   /** How many automatic resets may chain from one chat (defaults to the number of accounts). */
   maxAutoResetChain?: number
 }
+
+type PublicSettings = {
+  handoffBudgetChars: number
+  includeGitStatus: boolean
+  maxAutoResetChain: number
+  accountOrder: string[]
+  skipCredentials: string[]
+}
+
+const HANDOFF_BUDGET_CHOICES = [12000, 24000, 48000]
 
 type Cred = {
   id: string
@@ -101,9 +118,91 @@ function serviceAuth(): { url: string; auth: string } | null {
 async function serverGet(path: string): Promise<any> {
   const svc = serviceAuth()
   if (!svc) throw new Error("no service.json")
-  const res = await fetch(svc.url + path, { headers: { authorization: svc.auth, accept: "application/json" } })
+  const res = await fetch(svc.url + path, {
+    headers: { authorization: svc.auth, accept: "application/json" },
+    signal: AbortSignal.timeout(20000),
+  })
   if (!res.ok) throw new Error(`${res.status} GET ${path}`)
   return await res.json()
+}
+
+async function serverJson(
+  method: string,
+  path: string,
+  body?: unknown,
+): Promise<{ ok: boolean; status: number; data?: any }> {
+  const svc = serviceAuth()
+  if (!svc) return { ok: false, status: 0 }
+  try {
+    const res = await fetch(svc.url + path, {
+      method,
+      headers: {
+        authorization: svc.auth,
+        accept: "application/json",
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20000),
+    })
+    let data: any = null
+    try {
+      const txt = await res.text()
+      if (txt) data = JSON.parse(txt)
+    } catch {}
+    return { ok: res.ok, status: res.status, data }
+  } catch {
+    return { ok: false, status: 0 }
+  }
+}
+
+async function getContextItems(sessionID: string): Promise<any[] | null> {
+  const r = await serverJson("GET", `/api/session/${encodeURIComponent(sessionID)}/context`)
+  if (!r.ok) return null
+  const d = Array.isArray(r.data) ? r.data : r.data?.data
+  return Array.isArray(d) ? d : null
+}
+
+async function getHandoffEntry(sessionID: string): Promise<string> {
+  const r = await serverJson(
+    "GET",
+    `/api/experimental/session/${encodeURIComponent(sessionID)}/instructions/entries`,
+  )
+  if (!r.ok) return ""
+  const body = r.data
+  const arr = Array.isArray(body?.data) ? body.data : Array.isArray(body) ? body : []
+  const entry = arr.find((e: any) => e && e.key === HANDOFF_KEY)
+  if (!entry) return ""
+  return typeof entry.value === "string" ? entry.value : JSON.stringify(entry.value ?? "")
+}
+
+async function putHandoffEntry(sessionID: string, doc: string): Promise<boolean> {
+  const r = await serverJson(
+    "PUT",
+    `/api/experimental/session/${encodeURIComponent(sessionID)}/instructions/entries/${encodeURIComponent(HANDOFF_KEY)}`,
+    { value: doc },
+  )
+  return r.ok
+}
+
+function gitStatusSummary(dir?: string): string {
+  if (!dir) return ""
+  const run = (args: string[]): string => {
+    try {
+      const out = execFileSync("git", ["-C", dir, ...args], {
+        encoding: "utf8",
+        timeout: 2500,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+      return String(out ?? "").trim()
+    } catch {
+      return ""
+    }
+  }
+  const status = run(["status", "--short", "--branch"])
+  if (!status) return ""
+  const stat = run(["diff", "--stat"])
+  return [status, stat ? `\n# git diff --stat\n${stat}` : ""].join("").trim()
 }
 
 async function listCreds(): Promise<Cred[]> {
@@ -120,6 +219,51 @@ function readAutoReset(): boolean {
   } catch {
     return true
   }
+}
+
+function effectiveSettings(s: PluginSettings): PublicSettings {
+  const budget = Number(s.handoffBudgetChars)
+  return {
+    handoffBudgetChars:
+      Number.isFinite(budget) && budget >= HANDOFF_BUDGET_MIN && budget <= HANDOFF_BUDGET_MAX
+        ? Math.round(budget)
+        : HANDOFF_BUDGET_DEFAULT,
+    includeGitStatus: s.includeGitStatus !== false,
+    maxAutoResetChain: Math.max(1, Math.round(Number(s.maxAutoResetChain) || 0)) || 0,
+    accountOrder: Array.isArray(s.accountOrder) ? s.accountOrder.map(String) : [],
+    skipCredentials: Array.isArray(s.skipCredentials) ? s.skipCredentials.map(String) : [],
+  }
+}
+
+function writeSettingsPatch(patch: Partial<PluginSettings>): PluginSettings {
+  let current: any = {}
+  try {
+    if (existsSync(SETTINGS_FILE)) current = JSON.parse(readFileSync(SETTINGS_FILE, "utf8")) || {}
+  } catch {
+    current = {}
+  }
+  if (!current || typeof current !== "object" || Array.isArray(current)) current = {}
+  const next = { ...current, ...patch }
+  for (const k of Object.keys(next)) {
+    if (k === "maxAutoResetChain" && !next[k]) delete next[k]
+  }
+  const order = [
+    "accountOrder",
+    "skipCredentials",
+    "handoffBudgetChars",
+    "includeGitStatus",
+    "maxAutoResetChain",
+    "maxTranscriptChars",
+  ]
+  const sorted: any = {}
+  for (const k of order) if (k in next) sorted[k] = next[k]
+  for (const k of Object.keys(next)) if (!(k in sorted)) sorted[k] = next[k]
+  try {
+    writeFileSync(SETTINGS_FILE, JSON.stringify(sorted, null, 2) + "\n", "utf8")
+  } catch (e) {
+    log("writeSettings failed", String(e))
+  }
+  return sorted
 }
 
 function writeAutoReset(enabled: boolean) {
@@ -221,11 +365,392 @@ async function getMessages(sessionID: string): Promise<any[]> {
   }
 }
 
-function buildTranscript(msgs: any[], maxChars: number): { text: string; count: number } {
+// ---- smart handoff (pure helpers; unit-tested) ------------------------------------------------
+//
+// The continuation chat receives a compact brief stored as a session instruction entry
+// (`<context key="opencode-free-limit.handoff">`) instead of a huge user message with the whole
+// transcript. The brief is rebuilt on every reset from:
+//   - the previous brief (goal + state + file list), if this chat is already a continuation;
+//   - OpenCode's latest native compaction summary (when the source chat was compacted);
+//   - text turns after that compaction, newest first, within the remaining budget;
+//   - the working set of files touched by tools + `git status` of the session directory.
+// Result: a fixed-size brief (default 24 000 chars) that does not grow from reset to reset and does
+// not multiply the context on the first request of the new chat.
+
+const HANDOFF_KEY = "opencode-free-limit.handoff"
+const HANDOFF_TITLE = "# Конспект предыдущей работы (OpenCode Free Unlimited)"
+const SEC_GOAL = "Цель и ключевой контекст"
+const SEC_STATE = "Состояние работы"
+const SEC_TURNS = "Последние сообщения"
+const SEC_FILES = "Файлы, с которыми работали"
+const SEC_GIT = "Рабочая копия"
+
+type Turn = { role: "user" | "assistant"; text: string }
+type ExtractedContext = { compaction: string; turns: Turn[]; files: string[] }
+
+function clipText(text: string, max: number, mode: "head" | "tail" | "middle" = "head"): string {
+  const t = String(text ?? "")
+  if (max <= 0) return ""
+  if (t.length <= max) return t
+  const marker = "\n…(сокращено)…\n"
+  if (max <= marker.length + 40) return t.slice(0, Math.max(0, max - 1)) + "…"
+  const keep = max - marker.length
+  if (mode === "tail") return marker + t.slice(t.length - keep)
+  if (mode === "middle") {
+    const head = Math.floor(keep * 0.6)
+    return t.slice(0, head) + marker + t.slice(t.length - (keep - head))
+  }
+  return t.slice(0, keep) + marker
+}
+
+function isHandoffArtifactText(text: string): boolean {
+  const t = String(text ?? "").trim()
+  if (!t) return false
+  if (t.startsWith(HANDOFF_TITLE)) return true
+  if (t.includes("--- ИСТОРИЯ ---") && t.includes("--- КОНЕЦ ИСТОРИИ ---")) return true
+  return false
+}
+
+function handoffMeta(m: any): any {
+  const md = m?.metadata
+  if (!md || typeof md !== "object") return null
+  return md["opencode-free-limit"] ?? md["opencode-free-limit.handoff"] ?? null
+}
+
+function isNoiseUserMessage(m: any): boolean {
+  const meta = handoffMeta(m)
+  if (meta && typeof meta === "object" && (meta.kind === "continue" || meta.kind === "inline")) return true
+  if (meta && typeof meta === "string" && meta === "handoff") return true
+  return isHandoffArtifactText(String(m?.text ?? ""))
+}
+
+function extractToolFiles(items: any[]): string[] {
+  const order: string[] = []
+  const seen = new Set<string>()
+  const add = (v: any) => {
+    if (typeof v !== "string") return
+    const p = v.trim()
+    if (!p || p.length > 400 || p.includes("\n")) return
+    if (seen.has(p)) return
+    seen.add(p)
+    order.push(p)
+  }
+  for (const m of items) {
+    if (!m || m.type !== "assistant" || !Array.isArray(m.content)) continue
+    for (const p of m.content) {
+      if (!p || p.type !== "tool") continue
+      const input = p?.state?.input
+      if (!input || typeof input !== "object") continue
+      for (const k of ["filePath", "file_path", "path"]) add((input as any)[k])
+      if (
+        typeof (input as any).input === "string" &&
+        /^\*\*\* (Begin Patch|Add File|Update File|Delete File)/m.test((input as any).input)
+      ) {
+        for (const line of (input as any).input.split("\n")) {
+          const mm =
+            /^\*\*\* (?:Add|Update|Delete) File: (.+)$/.exec(line) || /^\*\*\* Move to: (.+)$/.exec(line)
+          if (mm) add(mm[1])
+        }
+      }
+    }
+  }
+  return order
+}
+
+function extractContextState(items: any[]): ExtractedContext {
+  const list = Array.isArray(items) ? items : []
+  let compaction = ""
+  let lastCompaction = -1
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i]
+    if (m && m.type === "compaction" && m.status !== "failed") {
+      const s = String(m.summary ?? "").trim()
+      if (s) {
+        compaction = s
+        lastCompaction = i
+      }
+    }
+  }
+  const turns: Turn[] = []
+  for (let i = lastCompaction + 1; i < list.length; i++) {
+    const m = list[i]
+    if (!m || typeof m !== "object") continue
+    if (m.type === "user") {
+      if (isNoiseUserMessage(m)) continue
+      const t = String(m.text ?? "").trim()
+      if (t) turns.push({ role: "user", text: t })
+    } else if (m.type === "assistant") {
+      const content = Array.isArray(m.content) ? m.content : []
+      const t = content
+        .filter((p: any) => p && p.type === "text" && typeof p.text === "string" && p.text.trim())
+        .map((p: any) => String(p.text).trim())
+        .join("\n")
+        .trim()
+      if (t) turns.push({ role: "assistant", text: t })
+    }
+  }
+  return { compaction, turns, files: extractToolFiles(list) }
+}
+
+function parseHandoffDoc(doc: string): Record<string, string> {
+  const out: Record<string, string> = {}
+  const text = String(doc ?? "")
+  const re = /^## § (.+)$/gm
+  const matches: { title: string; start: number; end: number }[] = []
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text))) matches.push({ title: m[1].trim(), start: m.index, end: re.lastIndex })
+  for (let i = 0; i < matches.length; i++) {
+    const bodyStart = matches[i].end
+    const bodyEnd = i + 1 < matches.length ? matches[i + 1].start : text.length
+    const body = text.slice(bodyStart, bodyEnd).trim()
+    // stop at the trailing instruction if it was appended after the last sections
+    out[matches[i].title] = body.replace(/\n+Продолжай с последнего сообщения пользователя[\s\S]*$/u, "").trim()
+  }
+  return out
+}
+
+function parseFileList(section: string): string[] {
+  const out: string[] = []
+  for (const line of String(section ?? "").split("\n")) {
+    const m = /^\s*[-*]\s+(?:`([^`]+)`|(.+?))\s*$/.exec(line)
+    const v = (m?.[1] ?? m?.[2] ?? "").trim()
+    if (v && !v.startsWith("…") && !v.startsWith("(ещё") && v.length <= 400) out.push(v)
+  }
+  return out
+}
+
+function shortenPath(p: string, dir: string): string {
+  if (!dir) return p
+  const norm = (s: string) => s.replace(/\\/g, "/").replace(/\/+$/, "")
+  const d = norm(dir)
+  const q = norm(p)
+  if (d && q.toLowerCase().startsWith(d.toLowerCase() + "/")) return q.slice(d.length + 1)
+  return p
+}
+
+/** Pull the "## Objective" block out of an OpenCode compaction summary to use as the goal. */
+function extractGoalFromSummary(summary: string): string {
+  const text = String(summary ?? "")
+  if (!text) return ""
+  const lines = text.split(/\r?\n/)
+  const start = lines.findIndex((l) => /^#{1,3}\s+(Objective|Goal|Цель)\b/i.test(l))
+  if (start < 0) return ""
+  const out: string[] = []
+  for (let i = start + 1; i < lines.length && out.length < 6; i++) {
+    const l = lines[i]
+    if (/^#{1,3}\s+/.test(l)) break
+    if (!l.trim()) {
+      if (out.length) break
+      continue
+    }
+    out.push(l.replace(/^\s*[-*]\s*/, "").trim())
+  }
+  const g = out.join(" ").trim()
+  if (!g || g.length < 12) return ""
+  return g.length > 260 ? g.slice(0, 260).replace(/\s+\S*$/, "") + "…" : g
+}
+
+/** For long summaries keep the tail (where the current state / next steps usually live). */
+function extractActionFromSummary(summary: string): string {
+  const text = String(summary ?? "")
+  if (text.length < 4000) return ""
+  const re =
+    /\n#{1,3}\s+(Next\s+(?:Steps?|Move)|Immediate\s+Next|Current\s+Work|Now|Action|Pending|TODO|Дальше|Следующие\s+шаги|Текущая\s+работа)\b/im
+  const m = re.exec(text)
+  if (!m) return ""
+  const start = m.index
+  if (text.length - start < 300) return ""
+  const tail = text.slice(start).trim()
+  return tail.length > 8000 ? tail.slice(0, 8000) : tail
+}
+
+
+type HandoffBuildInput = {
+  title: string
+  account: string
+  prevDoc: string
+  compaction: string
+  turns: Turn[]
+  files: string[]
+  gitStatus: string
+  budget: number
+  projectDir?: string
+  now?: Date
+}
+
+type HandoffBuildResult = {
+  doc: string
+  chars: number
+  tokensEst: number
+  sections: { goal: boolean; state: boolean; turns: number; files: number; git: boolean }
+}
+
+function buildHandoffDoc(input: HandoffBuildInput): HandoffBuildResult {
+  const budget = Math.max(
+    HANDOFF_BUDGET_MIN,
+    Math.min(HANDOFF_BUDGET_MAX, Math.floor(Number(input.budget) || HANDOFF_BUDGET_DEFAULT)),
+  )
+  const prev = parseHandoffDoc(input.prevDoc)
+  const prevGoal = (prev[SEC_GOAL] ?? "").trim()
+  const prevState = (prev[SEC_STATE] ?? "").trim()
+  const prevFiles = parseFileList(prev[SEC_FILES] ?? "")
+  const rawPrev = String(input.prevDoc ?? "").trim()
+  const prevLegacy = rawPrev && Object.keys(prev).length === 0 ? rawPrev : ""
+
+  const overhead = Math.min(1200, Math.floor(budget * 0.08))
+  const goalCap = Math.min(3500, Math.floor(budget * 0.2))
+  const stateCap = Math.min(12000, Math.floor(budget * 0.5))
+  const filesCap = Math.min(1400, Math.floor(budget * 0.08))
+  const gitCap = Math.min(1300, Math.floor(budget * 0.07))
+
+  const safeTitle = clipText(String(input.title || "без названия").replace(/\s+/g, " ").trim(), 140, "middle")
+
+  let goal = String(prevGoal ?? "").trim()
+  // drop the placeholder goals generated when only a compaction summary was available
+  if (/^Продолжение чата «.*»: цель и состояние — в разделе/u.test(goal)) goal = ""
+  if (!goal) {
+    const compactGoal = extractGoalFromSummary(input.compaction)
+    if (compactGoal) goal = compactGoal
+    else if (input.compaction) goal = `Продолжение чата «${safeTitle}». Суть задачи — в разделе «${SEC_STATE}» (начало сводки).`
+    else {
+      const lastUser = [...input.turns].reverse().find((t) => t.role === "user")?.text ?? ""
+      goal = lastUser ? clipText(lastUser.replace(/\s+/g, " ").trim(), 800, "head") : `Чат «${safeTitle}»`
+    }
+  }
+  goal = clipText(goal, goalCap, "head")
+
+  let state = String(input.compaction ?? "").trim()
+  if (!state) state = prevState || prevLegacy
+  // Compaction summary is a structured document (Objective … Current Work / Next Move): keep its
+  // head and tail, the middle is the most redundant part.
+  state = state ? clipText(state, stateCap, "middle") : ""
+
+  const fileList: string[] = []
+  const seenFiles = new Set<string>()
+  const pushFile = (p: string) => {
+    const rel = shortenPath(p, input.projectDir ?? "")
+    const inside = rel !== p
+    let v = rel
+    let candidate = rel
+    if (!inside) {
+      // outside the project: prefer path relative to the home directory, then the bare name
+      const home = homedir()
+      const norm = (s: string) => s.replace(/\\/g, "/")
+      const hp = norm(home).replace(/\/+$/, "").toLowerCase()
+      const np = norm(p)
+      if (np.toLowerCase().startsWith(hp + "/")) candidate = "~/" + np.slice(hp.length + 1)
+      else candidate = p.split(/[\\/]/).filter(Boolean).slice(-2).join("/")
+      v = candidate
+    }
+    if (!v) return
+    const key = v.toLowerCase()
+    if (seenFiles.has(key)) return
+    seenFiles.add(key)
+    fileList.push(v)
+  }
+  for (const f of input.files) pushFile(f)
+  for (const f of prevFiles) pushFile(f)
+  let filesText = ""
+  {
+    const lines: string[] = []
+    let used = 0
+    const maxLines = 25
+    for (const f of fileList) {
+      if (lines.length >= maxLines) break
+      const line = "- " + clipText(f, 240, "middle")
+      if (used + line.length + 1 > filesCap) break
+      lines.push(line)
+      used += line.length + 1
+    }
+    if (fileList.length > lines.length) lines.push(`- … ещё ${fileList.length - lines.length}`)
+    filesText = lines.join("\n")
+  }
+
+  let git = String(input.gitStatus ?? "").trim()
+  git = git ? clipText(git, gitCap, "head") : ""
+
+  const now = input.now ?? new Date()
+  const dateStr =
+    `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")} ` +
+    `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`
+
+  const header = [
+    HANDOFF_TITLE,
+    "",
+    `Этот чат — продолжение чата «${safeTitle}». Прошлая сессия упёрлась в бесплатный лимит, аккаунт сменён${input.account ? ` (${input.account})` : ""}.`,
+    `Ниже — компактный конспект предыдущей работы вместо старой переписки; он не дублируется в сообщениях. Продолжай задачу с того места, где она остановилась.`,
+    `Если не хватает деталей (содержимое файлов, точные правки, вывод команд) — перечитай файлы на диске или переспроси пользователя; не выдумывай.`,
+    `Передано: ${dateStr}. Файлы на диске не менялись; состояние рабочей копии — в разделе «${SEC_GIT}», если он есть.`,
+  ].join("\n")
+  const footer = "Продолжай с последнего сообщения пользователя; если нового сообщения нет — выполни последнюю задачу из конспекта."
+
+  const build = (turnsText: string): string => {
+    const parts: string[] = [header, "", `## § ${SEC_GOAL}`, goal]
+    if (state) parts.push("", `## § ${SEC_STATE}`, state)
+    if (turnsText) parts.push("", `## § ${SEC_TURNS}`, turnsText)
+    if (filesText) parts.push("", `## § ${SEC_FILES}`, filesText)
+    if (git) parts.push("", `## § ${SEC_GIT}`, git)
+    parts.push("", footer)
+    return parts.join("\n")
+  }
+
+  // Recent turns use everything left after the fixed sections (newest first).
+  let turnsText = ""
+  const emptyDocLen = build("").length
+  const turnCap = Math.max(0, budget - emptyDocLen)
+  let includedTurns = 0
+  let omittedTurns = 0
+  if (turnCap > 80 && input.turns.length > 0) {
+    const perTurnCap = Math.min(1800, Math.max(400, Math.floor(turnCap / 3)))
+    const chosen: string[] = []
+    let used = 0
+    const noteReserve = 60
+    for (let i = input.turns.length - 1; i >= 0; i--) {
+      const t = input.turns[i]
+      const label = t.role === "user" ? "Пользователь" : "Ассистент"
+      const body = clipText(t.text.replace(/\r\n/g, "\n").trim(), perTurnCap, "middle")
+      if (!body) continue
+      const piece = `${label}: ${body}`
+      const addLen = piece.length + (chosen.length ? 2 : 0)
+      if (used + addLen > turnCap - noteReserve) {
+        omittedTurns = i + 1
+        break
+      }
+      chosen.unshift(piece)
+      used += addLen
+      includedTurns++
+    }
+    if (chosen.length) {
+      turnsText =
+        (omittedTurns > 0 ? `…(ещё ${omittedTurns} сообщений ранее опущено)…\n\n` : "") + chosen.join("\n\n")
+    }
+  }
+
+  let doc = build(turnsText)
+  if (doc.length > budget) {
+    const excess = doc.length - budget
+    if (state.length > excess + 200) {
+      state = clipText(state, state.length - excess - 100, "middle")
+      doc = build(turnsText)
+    }
+    if (doc.length > budget) doc = clipText(doc, budget, "middle")
+  }
+
+  const tokensEst = Math.ceil(doc.length / 3.2)
+  return {
+    doc,
+    chars: doc.length,
+    tokensEst,
+    sections: { goal: !!goal, state: !!state, turns: includedTurns, files: fileList.length, git: !!git },
+  }
+}
+
+function legacyTranscript(msgs: any[], maxChars: number): string {
   const parts: string[] = []
   for (const m of msgs) {
     if (!m || typeof m !== "object") continue
     if (m.type === "user") {
+      if (isNoiseUserMessage(m)) continue
       const t = String(m.text ?? "").trim()
       if (t) parts.push(`[ПОЛЬЗОВАТЕЛЬ]\n${t}`)
     } else if (m.type === "assistant") {
@@ -238,17 +763,22 @@ function buildTranscript(msgs: any[], maxChars: number): { text: string; count: 
       if (text) parts.push(`[АССИСТЕНТ]\n${text}`)
     } else if (m.type === "compaction" && (m.summary || m.text)) {
       const t = String(m.summary ?? m.text ?? "").trim()
-      if (t) parts.push(`[СЖАТАЯ ИСТОРИЯ]\n${t}`)
+      if (t) parts.push(`[СЖАТАЯ ИСТ��РИЯ]\n${t}`)
     }
   }
   let text = parts.join("\n\n")
-  if (text.length > maxChars) {
-    text = "…(ранняя часть истории опущена)…\n\n" + text.slice(text.length - maxChars)
-  }
-  return { text, count: parts.length }
+  if (text.length > maxChars) text = "…(ранняя часть истории опущена)…\n\n" + text.slice(text.length - maxChars)
+  return text
 }
 
-type ResetResult = { ok: boolean; sessionID?: string; account?: string; error?: string }
+type ResetResult = {
+  ok: boolean
+  sessionID?: string
+  account?: string
+  handoffChars?: number
+  handoffTokens?: number
+  error?: string
+}
 
 async function performReset(
   ctx: any,
@@ -268,13 +798,57 @@ async function performReset(
   if (!info) return { ok: false, error: "session not found" }
 
   const settings = readSettings()
+
+  // Build the brief before rotating: it only reads the source chat and never writes to it.
+  const budgetRaw = Number(settings.handoffBudgetChars)
+  const budget = Number.isFinite(budgetRaw) && budgetRaw > 0 ? budgetRaw : HANDOFF_BUDGET_DEFAULT
+  let ctxItems: any[] | null = null
+  try {
+    ctxItems = await getContextItems(sessionID)
+  } catch (e) {
+    log("context fetch failed", String(e))
+  }
+  if (!ctxItems) {
+    const msgs = await getMessages(sessionID)
+    ctxItems = msgs
+    log("context endpoint unavailable, falling back to messages", { count: msgs.length })
+  }
+  const prevDoc = await getHandoffEntry(sessionID)
+  const extracted = extractContextState(ctxItems ?? [])
+  const projectDir = String(info?.location?.directory ?? ctx?.location?.directory ?? "")
+  let gitStatus = ""
+  if (settings.includeGitStatus !== false) {
+    try {
+      gitStatus = gitStatusSummary(projectDir)
+    } catch (e) {
+      log("git status failed", String(e))
+    }
+  }
+  const brief = buildHandoffDoc({
+    title: String(info?.title ?? "Чат"),
+    account: "",
+    prevDoc,
+    compaction: extracted.compaction,
+    turns: extracted.turns,
+    files: extracted.files,
+    gitStatus,
+    budget,
+    projectDir,
+  })
+  // For an uncompacted long chat the brief is still useful: the latest user request is the
+  // goal, the most recent turns fit the budget, files and git state tell where the work stands.
+  // The full old history stays available in the old chat (OpenCode compaction handles it there).
+
+  // Durable copy of the brief in the plugin folder, so the user can inspect what was handed over.
+  try {
+    writeFileSync(join(PLUGIN_DIR, "last-handoff.md"), brief.doc + "\n", "utf8")
+  } catch {}
+
   const rotated = await rotateAccount(ctx)
   // after credential.activate the provider/model catalog reloads asynchronously;
   // give it a moment, otherwise the first prompt can hit "Model unavailable"
   if (rotated.switched) await sleep(2500)
 
-  const msgs = await getMessages(sessionID)
-  const transcript = buildTranscript(msgs, Number(settings.maxTranscriptChars) || MAX_TRANSCRIPT_CHARS_DEFAULT)
   const account = rotated.label ?? ""
   const newTitle =
     `${info?.title ?? "Чат"} — продолжение ${new Date().toLocaleTimeString("ru-RU", {
@@ -288,7 +862,9 @@ async function performReset(
     newID,
     newTitle,
     rotated,
-    transcriptParts: transcript.count,
+    handoffChars: brief.chars,
+    handoffTokensEst: brief.tokensEst,
+    sections: brief.sections,
   })
   if (!newID) return { ok: false, error: "session.create returned no id", account }
 
@@ -312,25 +888,34 @@ async function performReset(
     log("switchAgent failed", String(e))
   }
 
-  const handoff = [
-    `Продолжение работы из чата «${info?.title ?? ""}». Прошлая сессия упёрлась в лимит бесплатной модели, поэтому продолжаем в новом чате.`,
-    `Ниже — история переписки (без вывода инструментов). Используй её как контекст и продолжай с того места, где мы остановились.`,
-    ``,
-    `--- ИСТОРИЯ ---`,
-    transcript.text || "(история пуста)",
-    `--- КОНЕЦ ИСТОРИИ ---`,
-    ``,
-    userText ? `Сообщение пользователя:\n${userText}` : `Продолжай с того места, где мы остановились.`,
-  ].join("\n")
+  // The brief goes into the session's instructions as a <context> block: it survives restarts,
+  // stays out of the chat transcript and is not duplicated in user messages.
+  const put = await putHandoffEntry(newID, brief.doc)
+  log("handoff entry stored", { newID, ok: put })
+
+  let promptText: string
+  if (put) {
+    promptText = userText
+      ? userText
+      : "Продолжай с того места, где мы остановились. Конспект предыдущей работы — в блоке контекста."
+  } else {
+    // Fallback when instruction entries are not available on this server build.
+    promptText = brief.doc + (userText ? `\n\n---\n\nСообщение пользователя:\n${userText}` : "")
+  }
 
   try {
-    await ctx.session.prompt({ sessionID: newID, text: handoff, delivery })
+    await ctx.session.prompt({
+      sessionID: newID,
+      text: promptText,
+      delivery,
+      ...(put ? ({ metadata: { "opencode-free-limit": { kind: "continue" } } } as any) : {}),
+    })
     log("prompted new session", { newID })
   } catch (e) {
     log("prompt new session failed", String(e))
-    return { ok: true, sessionID: newID, account, error: String(e) }
+    return { ok: true, sessionID: newID, account, handoffChars: brief.chars, error: String(e) }
   }
-  return { ok: true, sessionID: newID, account }
+  return { ok: true, sessionID: newID, account, handoffChars: brief.chars, handoffTokens: brief.tokensEst }
 }
 
 // ---- full disable: add "-opencode-free-limit" to plugins in the global opencode.json ----
@@ -773,6 +1358,42 @@ const FreeLimitRpc = Rpc.define({
         required: ["ok"],
       },
     },
+    getSettings: {
+      input: emptyInput,
+      output: {
+        type: "object",
+        properties: {
+          handoffBudgetChars: { type: "number" },
+          includeGitStatus: { type: "boolean" },
+          maxAutoResetChain: { type: "number" },
+          accountOrder: { type: "array", items: { type: "string" } },
+          skipCredentials: { type: "array", items: { type: "string" } },
+        },
+        required: ["handoffBudgetChars", "includeGitStatus", "maxAutoResetChain", "accountOrder", "skipCredentials"],
+      },
+    },
+    setSettings: {
+      input: {
+        type: "object",
+        properties: {
+          handoffBudgetChars: { type: "number" },
+          includeGitStatus: { type: "boolean" },
+          maxAutoResetChain: { type: "number" },
+        },
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          handoffBudgetChars: { type: "number" },
+          includeGitStatus: { type: "boolean" },
+          maxAutoResetChain: { type: "number" },
+          accountOrder: { type: "array", items: { type: "string" } },
+          skipCredentials: { type: "array", items: { type: "string" } },
+        },
+        required: ["handoffBudgetChars", "includeGitStatus", "maxAutoResetChain", "accountOrder", "skipCredentials"],
+      },
+    },
   },
   events: {},
 })
@@ -868,6 +1489,21 @@ export default Plugin.define({
             log("disable requested:", res)
           }, 1500)
           return { ok: true, path: target }
+        },
+        getSettings: async () => effectiveSettings(readSettings()),
+        setSettings: async (input: any) => {
+          const patch: Partial<PluginSettings> = {}
+          if (typeof input?.handoffBudgetChars === "number" && Number.isFinite(input.handoffBudgetChars)) {
+            const v = Math.min(HANDOFF_BUDGET_MAX, Math.max(HANDOFF_BUDGET_MIN, Math.round(input.handoffBudgetChars)))
+            patch.handoffBudgetChars = v
+          }
+          if (typeof input?.includeGitStatus === "boolean") patch.includeGitStatus = input.includeGitStatus
+          if (typeof input?.maxAutoResetChain === "number" && Number.isFinite(input.maxAutoResetChain)) {
+            patch.maxAutoResetChain = Math.max(0, Math.min(50, Math.round(input.maxAutoResetChain)))
+          }
+          if (Object.keys(patch).length > 0) writeSettingsPatch(patch)
+          log("settings updated", patch)
+          return effectiveSettings(readSettings())
         },
       })
       if (rpcReg && typeof (rpcReg as any).dispose === "function") disposers.push(() => (rpcReg as any).dispose())
