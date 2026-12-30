@@ -1,0 +1,10 @@
+{
+  "accountOrder": [
+    "first@example.com",
+    "second@example.com",
+    "third@example.com"
+  ],
+  "skipCredentials": [],
+  "maxTranscriptChars": 110000,
+  "maxAutoResetChain": 3
+}

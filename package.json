@@ -1,0 +1,45 @@
+{
+  "name": "opencode-free-limit",
+  "version": "2.1.0",
+  "description": "OpenCode Desktop plugin: switch OpenCode accounts on free-model limit, carry chat context into a continuation chat, add accounts and auto-reset.",
+  "type": "module",
+  "license": "MIT",
+  "author": "fedorka812",
+  "homepage": "https://github.com/fedorka812/opencode-free-limit#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fedorka812/opencode-free-limit.git"
+  },
+  "bugs": {
+    "url": "https://github.com/fedorka812/opencode-free-limit/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-desktop",
+    "free-models",
+    "free-limit",
+    "account-switcher",
+    "auto-reset",
+    "typescript"
+  ],
+  "files": [
+    "index.ts",
+    "init.ts",
+    "plugin.toml",
+    "settings.example.json",
+    "README.md",
+    "README.ru.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "assets",
+    "scripts"
+  ],
+  "exports": {
+    ".": "./index.ts",
+    "./gui-experimental": "./plugin.toml"
+  },
+  "scripts": {
+    "check": "echo \"No build step. Load the folder in OpenCode Desktop (plugin API contract 1.22) or run: scripts\\toggle.ps1\""
+  }
+}

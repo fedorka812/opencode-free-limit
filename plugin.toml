@@ -1,0 +1,10 @@
+id = "opencode-free-limit"
+name = "OpenCode Free Unlimited"
+version = "2.1.0"
+contract = "1.22"
+entry = "init.ts"
+description = "Бесплатные модели OpenCode: смена аккаунта, автопродолжение, аккаунты и вход"
+capabilities = ["server-rpc"]
+
+[[stores]]
+name = "auto-reset"

@@ -1,0 +1,27 @@
+# Runtime / personal files (never publish)
+settings.json
+auto-reset.json
+reset-limit.log
+*.log
+*.bak-*
+opencode.json.bak-*
+
+# Dependencies / tooling
+node_modules/
+bun.lock
+bun.lockb
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+
+# Python cache (if helper scripts were used locally)
+__pycache__/
+*.pyc
