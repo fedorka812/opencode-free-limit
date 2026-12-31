@@ -17,7 +17,7 @@ jobs:
           python3 - <<'PY'
           import json, pathlib, sys
           bad = False
-          for name in ("package.json", "settings.example.json", "locales/en.json", "locales/ru.json"):
+          for name in ("package.json", "settings.example.json"):
               p = pathlib.Path(name)
               try:
                   json.loads(p.read_text(encoding="utf-8"))
@@ -25,15 +25,25 @@ jobs:
               except Exception as e:
                   bad = True
                   print(f"FAIL {name}: {e}")
-          # locale catalogs must stay in sync (same keys, same {{placeholders}})
+          # locale catalogs must stay in sync (same keys, same {{placeholders}}) across all languages
           import re
-          en = json.loads(pathlib.Path("locales/en.json").read_text(encoding="utf-8"))
-          ru = json.loads(pathlib.Path("locales/ru.json").read_text(encoding="utf-8"))
-          if set(en) != set(ru):
-              print("locale keys differ:", sorted(set(en) ^ set(ru))); bad = True
-          for k in set(en) & set(ru):
-              if sorted(re.findall(r"\{\{(\w+)\}\}", en[k])) != sorted(re.findall(r"\{\{(\w+)\}\}", ru[k])):
-                  print("placeholder mismatch:", k); bad = True
+          catalogs = {}
+          for p in sorted(pathlib.Path("locales").glob("*.json")):
+              try:
+                  catalogs[p.stem] = json.loads(p.read_text(encoding="utf-8"))
+                  print(f"OK   {p}")
+              except Exception as e:
+                  bad = True
+                  print(f"FAIL {p}: {e}")
+          if "en" not in catalogs:
+              print("locales/en.json is missing"); sys.exit(1)
+          en = catalogs["en"]
+          for lang, cat in catalogs.items():
+              if set(en) != set(cat):
+                  print(f"locale keys differ ({lang}):", sorted(set(en) ^ set(cat))); bad = True
+              for k in set(en) & set(cat):
+                  if sorted(re.findall(r"\{\{(\w+)\}\}", en[k])) != sorted(re.findall(r"\{\{(\w+)\}\}", cat[k])):
+                      print(f"placeholder mismatch ({lang}):", k); bad = True
           srcs = "\n".join(pathlib.Path(f).read_text(encoding="utf-8") for f in ("index.ts", "init.ts"))
           used = set(re.findall(r'T\("([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)"', srcs))
           missing = sorted(k for k in used if k not in en)
@@ -56,7 +66,7 @@ jobs:
           for n in need:
               if n not in toml:
                   print("manifest missing:", n); sys.exit(1)
-          for f in ("index.ts", "init.ts", "cooldown.ts", "tui.tsx", "plugin.toml", "locales/en.json", "locales/ru.json", "scripts/toggle.ps1", "scripts/test-cooldown.ts"):
+          for f in ("index.ts", "init.ts", "cooldown.ts", "i18n.ts", "tui.tsx", "plugin.toml", "locales/en.json", "locales/ru.json", "locales/de.json", "locales/es.json", "locales/zh.json", "scripts/toggle.ps1", "scripts/test-cooldown.ts", "scripts/build-i18n.mjs"):
               if not pathlib.Path(f).exists():
                   print("missing file:", f); sys.exit(1)
           print("manifest OK")
@@ -86,12 +96,15 @@ jobs:
         run: |
           bun -e '
             import { readFileSync } from "node:fs";
-            for (const [p, loader] of [["index.ts", "ts"], ["init.ts", "ts"], ["cooldown.ts", "ts"], ["tui.tsx", "tsx"], ["scripts/test-cooldown.ts", "ts"]]) {
+            for (const [p, loader] of [["index.ts", "ts"], ["init.ts", "ts"], ["cooldown.ts", "ts"], ["i18n.ts", "ts"], ["tui.tsx", "tsx"], ["scripts/test-cooldown.ts", "ts"]]) {
               const t = new Bun.Transpiler({ loader });
               t.transformSync(readFileSync(p, "utf8"));
               console.log("TRANSPILE OK", p);
             }
           '
+
+      - name: Verify bundled i18n catalogs are up to date
+        run: node scripts/build-i18n.mjs --check
 
       - name: Cooldown reset-hint parser tests
         run: bun scripts/test-cooldown.ts

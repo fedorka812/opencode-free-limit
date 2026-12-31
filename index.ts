@@ -63,6 +63,8 @@ type PluginSettings = {
   singleChat?: boolean
   /** Show a system notification when the plugin continues after a reset. Default true. */
   notifyOnReset?: boolean
+  /** GUI language: "auto" (follow OpenCode) or a locale id such as "en", "ru", "de", "es", "zh". */
+  language?: string
   /** Heuristic account cooldown after a free limit, minutes (used when no reliable reset time is known). Default 480, 0 = off. */
   cooldownMinutes?: number
   /** How the cooldown is chosen: "smart" (default: reset hint / daily time / learned window / estimate),
@@ -83,6 +85,7 @@ type PublicSettings = {
   skipCredentials: string[]
   singleChat: boolean
   notifyOnReset: boolean
+  language: string
   cooldownMinutes: number
   cooldownMode: "smart" | "learned" | "estimate" | "off"
 }
@@ -440,6 +443,12 @@ function readAutoReset(): boolean {
   }
 }
 
+function normalizeLanguage(value: unknown): string {
+  const v = String(value ?? "").trim()
+  if (v === "auto") return "auto"
+  return /^[a-z]{2}(?:-[A-Za-z]+)?$/.test(v) ? v : "auto"
+}
+
 function effectiveSettings(s: PluginSettings): PublicSettings {
   const budget = Number(s.handoffBudgetChars)
   const cooldown = Number(s.cooldownMinutes)
@@ -457,6 +466,7 @@ function effectiveSettings(s: PluginSettings): PublicSettings {
     skipCredentials: Array.isArray(s.skipCredentials) ? s.skipCredentials.map(String) : [],
     singleChat: s.singleChat !== false,
     notifyOnReset: s.notifyOnReset !== false,
+    language: normalizeLanguage(s.language),
     cooldownMinutes:
       Number.isFinite(cooldown) && cooldown >= 0
         ? Math.min(COOLDOWN_MAX_MINUTES, Math.round(cooldown))
@@ -482,6 +492,7 @@ function writeSettingsPatch(patch: Partial<PluginSettings>): PluginSettings {
     "skipCredentials",
     "singleChat",
     "notifyOnReset",
+    "language",
     "cooldownMode",
     "cooldownMinutes",
     "handoffBudgetChars",
@@ -1991,6 +2002,7 @@ const FreeLimitRpc = Rpc.define({
           skipCredentials: { type: "array", items: { type: "string" } },
           singleChat: { type: "boolean" },
           notifyOnReset: { type: "boolean" },
+          language: { type: "string" },
           cooldownMinutes: { type: "number" },
           cooldownMode: { type: "string" },
         },
@@ -2006,6 +2018,7 @@ const FreeLimitRpc = Rpc.define({
           maxAutoResetChain: { type: "number" },
           singleChat: { type: "boolean" },
           notifyOnReset: { type: "boolean" },
+          language: { type: "string" },
           cooldownMinutes: { type: "number" },
           cooldownMode: { type: "string" },
         },
@@ -2021,6 +2034,7 @@ const FreeLimitRpc = Rpc.define({
           skipCredentials: { type: "array", items: { type: "string" } },
           singleChat: { type: "boolean" },
           notifyOnReset: { type: "boolean" },
+          language: { type: "string" },
           cooldownMinutes: { type: "number" },
           cooldownMode: { type: "string" },
         },
@@ -2296,6 +2310,7 @@ export default Plugin.define({
           }
           if (typeof input?.singleChat === "boolean") patch.singleChat = input.singleChat
           if (typeof input?.notifyOnReset === "boolean") patch.notifyOnReset = input.notifyOnReset
+          if (typeof input?.language === "string") patch.language = normalizeLanguage(input.language)
           if (typeof input?.cooldownMinutes === "number" && Number.isFinite(input.cooldownMinutes)) {
             patch.cooldownMinutes = Math.max(0, Math.min(COOLDOWN_MAX_MINUTES, Math.round(input.cooldownMinutes)))
           }

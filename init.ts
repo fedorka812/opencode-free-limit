@@ -1,5 +1,6 @@
 import plugin from "@opencode/plugin"
 import ui from "@opencode/ui"
+import { CATALOGS, LOCALES } from "./i18n.ts"
 
 // OpenCode Free Unlimited — GUI half (server half is index.ts in the same folder).
 //
@@ -39,13 +40,40 @@ export default plugin.defineWindow((ctx) => {
   const Dialog = ctx.GetService("Dialog")
   const I18n = ctx.GetService("I18n")
 
-  const T = (key: string, args?: Record<string, any>): string => {
+  // Selected GUI language: "auto" follows the OpenCode interface language, otherwise a locale id
+  // from i18n.ts (en, ru, de, es, zh). Unknown languages fall back to English.
+  let currentLanguage = "auto"
+  const appLocaleId = (): string => {
     try {
-      const s = I18n.T(key, args)
-      return typeof s === "string" && s ? s : key
-    } catch {
-      return key
+      const info: any = (I18n as any).Locale?.()
+      const id = String(info?.id ?? info ?? "").toLowerCase()
+      if (id) return id
+    } catch {}
+    try {
+      const nav = String((globalThis as any)?.navigator?.language ?? "").toLowerCase()
+      if (nav) return nav
+    } catch {}
+    return "en"
+  }
+  const effectiveLocale = (): string => {
+    const raw = String(currentLanguage || "auto")
+    const id = (raw === "auto" ? appLocaleId() : raw).toLowerCase()
+    if (CATALOGS[id]) return id
+    const base = id.split("-")[0]
+    if (CATALOGS[base]) return base
+    return "en"
+  }
+  const T = (key: string, args?: Record<string, any>): string => {
+    const lang = effectiveLocale()
+    let s: any = CATALOGS[lang]?.[key] ?? CATALOGS.en?.[key] ?? key
+    if (typeof s !== "string") s = key
+    if (args) {
+      for (const k of Object.keys(args)) {
+        const v = args[k]
+        s = s.split("{{" + k + "}}").join(v === undefined || v === null ? "" : String(v))
+      }
     }
+    return s
   }
   const N = (value: number): string => {
     try {
@@ -79,6 +107,7 @@ export default plugin.defineWindow((ctx) => {
     maxAutoResetChain: 0,
     singleChat: true,
     notifyOnReset: true,
+    language: "auto",
     cooldownMinutes: 480,
     cooldownMode: "smart",
     notice: null as any,
@@ -212,6 +241,10 @@ export default plugin.defineWindow((ctx) => {
         if (typeof s?.maxAutoResetChain === "number") state.maxAutoResetChain = s.maxAutoResetChain
         if (typeof s?.singleChat === "boolean") state.singleChat = s.singleChat
         if (typeof s?.notifyOnReset === "boolean") state.notifyOnReset = s.notifyOnReset
+        if (typeof s?.language === "string") {
+          state.language = s.language
+          currentLanguage = s.language
+        }
         if (typeof s?.cooldownMinutes === "number") state.cooldownMinutes = s.cooldownMinutes
         if (typeof s?.cooldownMode === "string") state.cooldownMode = s.cooldownMode
       }
@@ -296,6 +329,10 @@ export default plugin.defineWindow((ctx) => {
       if (typeof s?.maxAutoResetChain === "number") state.maxAutoResetChain = s.maxAutoResetChain
       if (typeof s?.singleChat === "boolean") state.singleChat = s.singleChat
       if (typeof s?.notifyOnReset === "boolean") state.notifyOnReset = s.notifyOnReset
+      if (typeof s?.language === "string") {
+        state.language = s.language
+        currentLanguage = s.language
+      }
       if (typeof s?.cooldownMinutes === "number") state.cooldownMinutes = s.cooldownMinutes
       if (typeof s?.cooldownMode === "string") state.cooldownMode = s.cooldownMode
       refreshUi()
@@ -1053,6 +1090,29 @@ export default plugin.defineWindow((ctx) => {
                   void refreshStatus(true)
                 },
               }),
+            ]),
+            ui.settingsList({ title: T("settings.interfaceSection") }, [
+              ui.settingsRow(
+                {
+                  id: "language",
+                  title: T("settings.languageTitle"),
+                  description: T("settings.languageDesc"),
+                },
+                ui.select({
+                  value: String(state.language || "auto"),
+                  options: [
+                    { value: "auto", label: T("language.auto") },
+                    ...LOCALES.map((l: any) => ({ value: l.id, label: l.label })),
+                  ],
+                  onChange: (e: any) => {
+                    const v = String(e?.value ?? "auto")
+                    if (v !== "auto" && !LOCALES.some((l: any) => l.id === v)) return
+                    const label =
+                      v === "auto" ? T("language.auto") : (LOCALES.find((l: any) => l.id === v)?.label ?? v)
+                    void applySettingsPatch({ language: v }, T("toast.languageSaved"), label)
+                  },
+                }),
+              ),
             ]),
             ui.settingsList({ title: T("settings.accountsSection", { n: N(accounts.length) }) }, accountRows),
             ui.settingsList({ title: T("settings.continueSection") }, [

@@ -25,12 +25,16 @@ $files = @(
     'index.ts',
     'init.ts',
     'cooldown.ts',
+    'i18n.ts',
     'tui.tsx',
     'plugin.toml',
     'package.json',
     'settings.example.json',
     'README.md',
     'README.ru.md',
+    'README.de.md',
+    'README.es.md',
+    'README.zh.md',
     'CHANGELOG.md',
     'LICENSE'
 )

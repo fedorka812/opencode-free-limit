@@ -7,6 +7,7 @@
   "skipCredentials": [],
   "singleChat": true,
   "notifyOnReset": true,
+  "language": "auto",
   "cooldownMode": "smart",
   "cooldownMinutes": 480,
   "handoffBudgetChars": 24000,

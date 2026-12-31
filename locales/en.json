@@ -176,5 +176,10 @@
   "notice.retryDesc": "Ready accounts: {{ready}} of {{total}}. The nearest reset is at {{time}} ({{account}}). Try again or add a new account.",
   "notice.addAccount": "Add account…",
   "notice.retry": "Try again",
-  "notice.unknownTime": "unknown"
+  "notice.unknownTime": "unknown",
+  "settings.interfaceSection": "Interface language",
+  "settings.languageTitle": "Plugin language",
+  "settings.languageDesc": "“Auto” follows the OpenCode interface language",
+  "language.auto": "Auto (OpenCode)",
+  "toast.languageSaved": "Plugin language changed"
 }

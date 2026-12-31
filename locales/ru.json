@@ -176,5 +176,10 @@
   "notice.retryDesc": "Готовых аккаунтов: {{ready}} из {{total}}. Ближайший сброс — в {{time}} ({{account}}). Попробуйте ещё раз или добавьте новый аккаунт.",
   "notice.addAccount": "Добавить аккаунт…",
   "notice.retry": "Попробовать ещё раз",
-  "notice.unknownTime": "неизвестно"
+  "notice.unknownTime": "неизвестно",
+  "settings.interfaceSection": "Язык интерфейса",
+  "settings.languageTitle": "Язык плагина",
+  "settings.languageDesc": "«Как в OpenCode» следует языку интерфейса OpenCode",
+  "language.auto": "Как в OpenCode",
+  "toast.languageSaved": "Язык плагина изменён"
 }

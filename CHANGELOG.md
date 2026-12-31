@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.6.0 — 2026-12-31
+
+- **In-plugin interface language selector.** New setting `language` (`auto`, `en`, `ru`, `de`, `es`, `zh`; default `auto`) and a **Plugin language** select in **Settings → OpenCode Free**. `auto` follows the OpenCode Desktop interface language; any fixed language switches the plugin texts immediately without restarting, with English fallback for missing keys. Numbers/dates keep the host's formatting.
+- **New locale catalogs: Deutsch (de), Español (es), 中文 (zh).** All five catalogs (`locales/en.json`, `ru.json`, `de.json`, `es.json`, `zh.json`) have the same 183 keys and placeholders.
+- **Bundled catalogs + generator.** GUI catalogs are bundled into `i18n.ts` by `scripts/build-i18n.mjs` (so the language selector does not depend on the host `I18n.T` catalog). CI checks that every `locales/*.json` file is in sync and that `i18n.ts` is up to date; `install.ps1` copies `i18n.ts` and the new READMEs.
+- **Repository README language buttons.** The header of every README now has badge buttons linking to all localizations: English, Русский, Deutsch, Español, 中文. Added `README.de.md`, `README.es.md`, `README.zh.md`.
+- **RPC:** `getSettings` / `setSettings` expose `language`.
+
 ## 2.5.0 — 2026-12-31
 
 - **All accounts cooling → a clear dialog instead of a surprise new chat.** In single-chat mode the retry hook no longer falls back to a continuation chat: when no account is ready it stops, publishes a notice (`status.notice` + RPC event `notice`), and the Desktop shows a dialog with the cooling count, the nearest reset time/account and **Add account…**; after retry exhaustion the dialog also offers **Try again**. Automatic new-chat handoff now happens only with `singleChat: false` (manual reset in single-chat mode also never creates a new chat).
