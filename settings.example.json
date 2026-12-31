@@ -6,6 +6,7 @@
   ],
   "skipCredentials": [],
   "singleChat": true,
+  "notifyOnReset": true,
   "cooldownMode": "smart",
   "cooldownMinutes": 480,
   "handoffBudgetChars": 24000,

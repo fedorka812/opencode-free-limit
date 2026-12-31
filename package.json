@@ -1,7 +1,7 @@
 {
   "name": "opencode-free-limit",
-  "version": "2.4.1",
-  "description": "OpenCode Desktop plugin: continue in the same chat on a free-model limit (account rotation + fresh session affinity), smart cooldown tracker with reset-time hints, fallback handoff brief, context indicator, EN/RU UI and TUI commands.",
+  "version": "2.5.0",
+  "description": "OpenCode Desktop plugin: continue in the same chat on a free-model limit (account rotation + fresh session affinity), smart cooldown tracker, all-cooling dialog with add-account, fallback handoff brief, context indicator, EN/RU UI and TUI commands.",
   "type": "module",
   "license": "MIT",
   "author": "fedorka812",

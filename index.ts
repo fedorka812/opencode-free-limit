@@ -61,6 +61,8 @@ type PluginSettings = {
   includeGitStatus?: boolean
   /** Continue in the same chat on a free limit: rotate the account, fresh session affinity, retry. Default true. */
   singleChat?: boolean
+  /** Show a system notification when the plugin continues after a reset. Default true. */
+  notifyOnReset?: boolean
   /** Heuristic account cooldown after a free limit, minutes (used when no reliable reset time is known). Default 480, 0 = off. */
   cooldownMinutes?: number
   /** How the cooldown is chosen: "smart" (default: reset hint / daily time / learned window / estimate),
@@ -80,6 +82,7 @@ type PublicSettings = {
   accountOrder: string[]
   skipCredentials: string[]
   singleChat: boolean
+  notifyOnReset: boolean
   cooldownMinutes: number
   cooldownMode: "smart" | "learned" | "estimate" | "off"
 }
@@ -453,6 +456,7 @@ function effectiveSettings(s: PluginSettings): PublicSettings {
     accountOrder: Array.isArray(s.accountOrder) ? s.accountOrder.map(String) : [],
     skipCredentials: Array.isArray(s.skipCredentials) ? s.skipCredentials.map(String) : [],
     singleChat: s.singleChat !== false,
+    notifyOnReset: s.notifyOnReset !== false,
     cooldownMinutes:
       Number.isFinite(cooldown) && cooldown >= 0
         ? Math.min(COOLDOWN_MAX_MINUTES, Math.round(cooldown))
@@ -477,6 +481,7 @@ function writeSettingsPatch(patch: Partial<PluginSettings>): PluginSettings {
     "accountOrder",
     "skipCredentials",
     "singleChat",
+    "notifyOnReset",
     "cooldownMode",
     "cooldownMinutes",
     "handoffBudgetChars",
@@ -558,6 +563,20 @@ type AccountInfo = {
   fails: number
   cooldownSource: string
   hintUntil: number
+}
+
+type NoticeKind = "all-cooling" | "retry-limit" | "retry-failed"
+type Notice = {
+  id: string
+  kind: NoticeKind
+  sessionID: string
+  at: number
+  total: number
+  ready: number
+  cooling: number
+  nearestLabel: string
+  nearestUntil: number
+  message?: string
 }
 
 async function accountsInfo(): Promise<{ active: string; accounts: AccountInfo[] }> {
@@ -1145,11 +1164,9 @@ async function performSameChatReset(ctx: any, opts: ResetOptions): Promise<Reset
 
 async function performReset(ctx: any, opts: ResetOptions): Promise<ResetResult> {
   const settings = readSettings()
-  if (settings.singleChat !== false) {
-    const res = await performSameChatReset(ctx, opts)
-    if (res.ok && !res.error) return res
-    log("same-chat reset failed, falling back to new chat", { error: res.error })
-  }
+  // In single-chat mode (default) never open a new chat automatically: if same-chat continuation
+  // fails, report the error and let the user decide (retry / add account).
+  if (settings.singleChat !== false) return await performSameChatReset(ctx, opts)
   return await performNewChatReset(ctx, opts)
 }
 
@@ -1798,10 +1815,35 @@ const FreeLimitRpc = Rpc.define({
           active: { type: "string" },
           accountCount: { type: "number" },
           singleChat: { type: "boolean" },
+          notifyOnReset: { type: "boolean" },
           cooldownMinutes: { type: "number" },
           cooldownMode: { type: "string" },
+          notice: {
+            type: "object",
+            properties: {
+              id: { type: "string" },
+              kind: { type: "string" },
+              sessionID: { type: "string" },
+              at: { type: "number" },
+              total: { type: "number" },
+              ready: { type: "number" },
+              cooling: { type: "number" },
+              nearestLabel: { type: "string" },
+              nearestUntil: { type: "number" },
+              message: { type: "string" },
+            },
+            required: ["id", "kind", "sessionID", "at", "total", "ready", "cooling", "nearestLabel", "nearestUntil"],
+          },
         },
         required: ["autoReset", "active", "accountCount"],
+      },
+    },
+    ackNotice: {
+      input: emptyInput,
+      output: {
+        type: "object",
+        properties: { ok: { type: "boolean" } },
+        required: ["ok"],
       },
     },
     setAutoReset: {
@@ -1923,6 +1965,7 @@ const FreeLimitRpc = Rpc.define({
           status: { type: "string" },
           label: { type: "string" },
           credentialID: { type: "string" },
+          duplicate: { type: "boolean" },
           message: { type: "string" },
         },
         required: ["status"],
@@ -1947,6 +1990,7 @@ const FreeLimitRpc = Rpc.define({
           accountOrder: { type: "array", items: { type: "string" } },
           skipCredentials: { type: "array", items: { type: "string" } },
           singleChat: { type: "boolean" },
+          notifyOnReset: { type: "boolean" },
           cooldownMinutes: { type: "number" },
           cooldownMode: { type: "string" },
         },
@@ -1961,6 +2005,7 @@ const FreeLimitRpc = Rpc.define({
           includeGitStatus: { type: "boolean" },
           maxAutoResetChain: { type: "number" },
           singleChat: { type: "boolean" },
+          notifyOnReset: { type: "boolean" },
           cooldownMinutes: { type: "number" },
           cooldownMode: { type: "string" },
         },
@@ -1975,6 +2020,7 @@ const FreeLimitRpc = Rpc.define({
           accountOrder: { type: "array", items: { type: "string" } },
           skipCredentials: { type: "array", items: { type: "string" } },
           singleChat: { type: "boolean" },
+          notifyOnReset: { type: "boolean" },
           cooldownMinutes: { type: "number" },
           cooldownMode: { type: "string" },
         },
@@ -1982,7 +2028,27 @@ const FreeLimitRpc = Rpc.define({
       },
     },
   },
-  events: {},
+  events: {
+    notice: {
+      schema: {
+        type: "object",
+        properties: {
+          id: { type: "string" },
+          kind: { type: "string" },
+          sessionID: { type: "string" },
+          at: { type: "number" },
+          total: { type: "number" },
+          ready: { type: "number" },
+          cooling: { type: "number" },
+          nearestLabel: { type: "string" },
+          nearestUntil: { type: "number" },
+          message: { type: "string" },
+        },
+        required: ["id", "kind", "sessionID", "at", "total", "ready", "cooling", "nearestLabel", "nearestUntil"],
+        additionalProperties: false,
+      },
+    },
+  },
 })
 
 export default Plugin.define({
@@ -2000,6 +2066,60 @@ export default Plugin.define({
     const disposers: Array<() => any> = []
     let disableTimer: any = null
     let lastCooldownCheck = 0
+    // add-account snapshots for duplicate detection (attemptID -> credential ids before login)
+    const addAttempts = new Map<string, { ids: Set<string>; prevActiveID: string }>()
+    let rpcEvents: any = null
+    let lastNotice: Notice | null = null
+
+    const buildNotice = (
+      kind: NoticeKind,
+      sessionID: string,
+      accounts: AccountInfo[],
+      extra: Partial<Notice> = {},
+    ): Notice => {
+      const now = Date.now()
+      const coolingAccounts = accounts.filter((a) => a.cooling)
+      const nearest = coolingAccounts
+        .slice()
+        .sort((a, b) => (a.cooldownUntil || Number.MAX_SAFE_INTEGER) - (b.cooldownUntil || Number.MAX_SAFE_INTEGER))[0]
+      return {
+        id: `n_${now}_${Math.random().toString(36).slice(2, 8)}`,
+        kind,
+        sessionID,
+        at: now,
+        total: accounts.length,
+        ready: Math.max(0, accounts.length - coolingAccounts.length),
+        cooling: coolingAccounts.length,
+        nearestLabel: nearest?.label ?? "",
+        nearestUntil: nearest?.cooldownUntil ?? 0,
+        ...extra,
+      }
+    }
+    const publishNotice = async (notice: Notice) => {
+      lastNotice = notice
+      log("notice published", {
+        id: notice.id,
+        kind: notice.kind,
+        sessionID: notice.sessionID,
+        total: notice.total,
+        ready: notice.ready,
+        cooling: notice.cooling,
+        nearestLabel: notice.nearestLabel,
+        nearestUntil: notice.nearestUntil,
+      })
+      try {
+        await rpcEvents?.emit?.("notice", notice)
+      } catch (e) {
+        log("notice emit failed", String(e))
+      }
+    }
+    const allCoolingNotice = async (sessionID: string): Promise<Notice | null> => {
+      const info = await accountsInfo()
+      if (info.accounts.length > 0 && info.accounts.some((a) => !a.cooling)) return null
+      const notice = buildNotice("all-cooling", sessionID, info.accounts)
+      await publishNotice(notice)
+      return notice
+    }
 
     // ---- RPC for the GUI/TUI halves ----
     try {
@@ -2013,9 +2133,15 @@ export default Plugin.define({
             active: info.active,
             accountCount: info.accounts.length,
             singleChat: s.singleChat,
+            notifyOnReset: s.notifyOnReset,
             cooldownMinutes: s.cooldownMinutes,
             cooldownMode: s.cooldownMode,
+            ...(lastNotice ? { notice: lastNotice } : {}),
           }
+        },
+        ackNotice: async () => {
+          lastNotice = null
+          return { ok: true }
         },
         setAutoReset: async (input: any) => {
           const enabled = !!input?.enabled
@@ -2028,6 +2154,10 @@ export default Plugin.define({
           if (resetting.has(sid)) return { ok: false, error: "reset already in progress" }
           resetting.add(sid)
           try {
+            if (readSettings().singleChat !== false) {
+              const blocked = await allCoolingNotice(sid)
+              if (blocked) return { ok: false, error: "all-cooling" }
+            }
             return await performReset(ctx, {
               sessionID: sid,
               userText: String(input?.text ?? "").trim(),
@@ -2056,11 +2186,20 @@ export default Plugin.define({
         brief: async (input: any) => await readBrief(String(input?.sessionID ?? "") || undefined),
         context: async (input: any) => await contextInfo(String(input?.sessionID ?? "") || undefined),
         addAccount: async () => {
+          const before = (await listCreds()).filter((c) => c.integrationID === "opencode")
+          const prevActive = before.find((c) => c.active)
           const attempt: any = await ctx.integration.oauth.connect({ integrationID: "opencode", methodID: "device" })
           const d = attempt?.data ?? attempt ?? {}
-          log("add-account started", d.attemptID)
+          const attemptID = String(d.attemptID ?? "")
+          if (attemptID) {
+            addAttempts.set(attemptID, {
+              ids: new Set(before.map((c) => c.id)),
+              prevActiveID: prevActive?.id ?? "",
+            })
+          }
+          log("add-account started", attemptID)
           return {
-            attemptID: String(d.attemptID ?? ""),
+            attemptID,
             url: String(d.url ?? ""),
             instructions: String(d.instructions ?? ""),
           }
@@ -2082,10 +2221,49 @@ export default Plugin.define({
             last = String(d.status ?? "pending")
             if (last === "complete") {
               await sleep(400)
-              const info = await accountsInfo()
-              const active = info.accounts.find((a) => a.active)
+              const creds = (await listCreds()).filter((c) => c.integrationID === "opencode")
+              const meta = addAttempts.get(attemptID)
+              addAttempts.delete(attemptID)
+              // The credential created by this login attempt is the one whose id was not present before.
+              const newCred = meta ? creds.find((c) => !meta.ids.has(c.id)) ?? null : null
+              const others = meta ? creds.filter((c) => meta.ids.has(c.id)) : creds
+              const sameAccount = (a: Cred, b: Cred) =>
+                accountKey(a) === accountKey(b) ||
+                accountLabel(a).trim().toLowerCase() === accountLabel(b).trim().toLowerCase()
+              const duplicate = !!(newCred && others.some((c) => sameAccount(c, newCred)))
+              if (newCred && duplicate) {
+                // This account is already in the list: restore the previous active account and drop
+                // the freshly created duplicate credential so the account list does not grow.
+                if (meta?.prevActiveID) {
+                  try {
+                    await ctx.credential.activate({ credentialID: meta.prevActiveID })
+                  } catch (e) {
+                    log("add-account duplicate: restore active failed", String(e))
+                  }
+                }
+                const deleted = await serverJson("DELETE", `/api/credential/${encodeURIComponent(newCred.id)}`)
+                log("add-account duplicate detected", {
+                  label: accountLabel(newCred),
+                  id: newCred.id,
+                  deleted: deleted.ok,
+                  deleteStatus: deleted.status,
+                  restoredActive: meta?.prevActiveID ?? "",
+                })
+                return {
+                  status: "complete",
+                  label: accountLabel(newCred),
+                  credentialID: newCred.id,
+                  duplicate: true,
+                }
+              }
+              const active = creds.find((c) => c.active)
               log("add-account complete", active?.label)
-              return { status: "complete", label: active?.label ?? "", credentialID: active?.id ?? "" }
+              return {
+                status: "complete",
+                label: active?.label ?? "",
+                credentialID: active?.id ?? "",
+                duplicate: false,
+              }
             }
             if (last === "failed") {
               return { status: "failed", message: String(d.message ?? "failed") }
@@ -2117,6 +2295,7 @@ export default Plugin.define({
             patch.maxAutoResetChain = Math.max(0, Math.min(50, Math.round(input.maxAutoResetChain)))
           }
           if (typeof input?.singleChat === "boolean") patch.singleChat = input.singleChat
+          if (typeof input?.notifyOnReset === "boolean") patch.notifyOnReset = input.notifyOnReset
           if (typeof input?.cooldownMinutes === "number" && Number.isFinite(input.cooldownMinutes)) {
             patch.cooldownMinutes = Math.max(0, Math.min(COOLDOWN_MAX_MINUTES, Math.round(input.cooldownMinutes)))
           }
@@ -2129,6 +2308,7 @@ export default Plugin.define({
           return effectiveSettings(readSettings())
         },
       })
+      rpcEvents = (rpcReg as any)?.events ?? null
       if (rpcReg && typeof (rpcReg as any).dispose === "function") disposers.push(() => (rpcReg as any).dispose())
       log("rpc registered")
     } catch (e) {
@@ -2185,6 +2365,7 @@ export default Plugin.define({
             if (!(status >= 200 && status < 400)) return
             const sid = String(event?.sessionID ?? "")
             if (sid) sameChatAttempts.delete(sid)
+            lastNotice = null
             if (Date.now() - lastCooldownCheck > 5000) {
               lastCooldownCheck = Date.now()
               void (async () => {
@@ -2335,8 +2516,26 @@ export default Plugin.define({
 
             // Single-chat auto-reset: rotate + fresh session affinity, then let OpenCode retry the
             // same request (same chat, same assistant message) after the catalog settles.
+            // Single-chat mode never opens a new chat automatically: if no account is ready or
+            // retries are exhausted, publish a notice for the GUI dialog (add account / retry).
             const info = await accountsInfo()
-            const accountCount = Math.max(1, info.accounts.length)
+            const accounts = info.accounts
+            const ready = accounts.filter((a) => !a.cooling).length
+            if (accounts.length === 0 || ready === 0) {
+              sameChatAttempts.delete(sid)
+              event.decision = { retry: false }
+              const notice = buildNotice("all-cooling", sid, accounts)
+              await publishNotice(notice)
+              log("all accounts cooling, single-chat continuation paused", {
+                sessionID: sid,
+                total: notice.total,
+                cooling: notice.cooling,
+                nearest: notice.nearestLabel,
+                nearestUntil: notice.nearestUntil,
+              })
+              return
+            }
+            const accountCount = Math.max(1, accounts.length)
             const configured = Number(settings.maxAutoResetChain) || accountCount
             const chainLimit = Math.max(1, Math.min(SAME_CHAT_MAX_RETRIES, configured, accountCount))
             const rec = sameChatAttempts.get(sid)
@@ -2345,8 +2544,15 @@ export default Plugin.define({
             if (used > chainLimit || attempt > 10) {
               sameChatAttempts.delete(sid)
               event.decision = { retry: false }
-              log("same-chat retry limit reached, falling back to new chat", { sessionID: sid, used, attempt, chainLimit })
-              scheduleNewChatReset(event, type)
+              const notice = buildNotice("retry-limit", sid, accounts)
+              await publishNotice(notice)
+              log("same-chat retry limit reached, showing notice (no new chat)", {
+                sessionID: sid,
+                used,
+                attempt,
+                chainLimit,
+                ready,
+              })
               return
             }
             sameChatAttempts.set(sid, { count: used, lastAt: now })
@@ -2366,8 +2572,11 @@ export default Plugin.define({
               })
             } catch (e) {
               event.decision = { retry: false }
-              log("same-chat retry failed, falling back to new chat", String(e))
-              scheduleNewChatReset(event, type)
+              sameChatAttempts.delete(sid)
+              const after = await accountsInfo().catch(() => ({ active: "", accounts: [] as AccountInfo[] }))
+              const notice = buildNotice("retry-failed", sid, after.accounts, { message: String(e) })
+              await publishNotice(notice)
+              log("same-chat retry failed, showing notice (no new chat)", String(e))
             }
           } catch (e) {
             log("retry hook error", String(e))
@@ -2399,6 +2608,10 @@ export default Plugin.define({
             }
             resetting.add(sessionID)
             try {
+              if (readSettings().singleChat !== false) {
+                const blocked = await allCoolingNotice(String(sessionID))
+                if (blocked) return
+              }
               await performReset(ctx, { sessionID, userText, delivery, auto: false })
             } finally {
               resetting.delete(sessionID)

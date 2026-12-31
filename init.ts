@@ -78,8 +78,10 @@ export default plugin.defineWindow((ctx) => {
     includeGitStatus: true,
     maxAutoResetChain: 0,
     singleChat: true,
+    notifyOnReset: true,
     cooldownMinutes: 480,
     cooldownMode: "smart",
+    notice: null as any,
     // context indicator / brief info for the routed session
     ctxSession: "",
     ctxTokens: 0,
@@ -96,6 +98,7 @@ export default plugin.defineWindow((ctx) => {
   let pill: any = null
   let ctxPending = ""
   let refreshTimer: any = null
+  let lastNoticeID = ""
 
   const refreshUi = () => {
     try {
@@ -125,13 +128,15 @@ export default plugin.defineWindow((ctx) => {
       T("toast.limitResetNewTitle"),
       account ? T("toast.limitResetNewDesc", { account }) : T("toast.accountSwitched"),
     )
-    try {
-      Notifications.Notify({
-        title: T("notify.resetTitle"),
-        body: account ? T("notify.resetBodyNew", { account }) : T("notify.resetBodyGeneric"),
-        sessionId: id,
-      })
-    } catch {}
+    if (state.notifyOnReset !== false) {
+      try {
+        Notifications.Notify({
+          title: T("notify.resetTitle"),
+          body: account ? T("notify.resetBodyNew", { account }) : T("notify.resetBodyGeneric"),
+          sessionId: id,
+        })
+      } catch {}
+    }
   }
 
   // ---- same-chat reset announce: no new tab is opened, the current chat just continues ----
@@ -140,13 +145,15 @@ export default plugin.defineWindow((ctx) => {
       T("toast.limitResetSameTitle"),
       account ? T("toast.limitResetSameDesc", { account }) : T("toast.accountSwitched"),
     )
-    try {
-      Notifications.Notify({
-        title: T("notify.resetTitle"),
-        body: account ? T("notify.resetBodySame", { account }) : T("notify.resetBodyGeneric"),
-        sessionId: id,
-      })
-    } catch {}
+    if (state.notifyOnReset !== false) {
+      try {
+        Notifications.Notify({
+          title: T("notify.resetTitle"),
+          body: account ? T("notify.resetBodySame", { account }) : T("notify.resetBodyGeneric"),
+          sessionId: id,
+        })
+      } catch {}
+    }
   }
 
   try {
@@ -204,9 +211,11 @@ export default plugin.defineWindow((ctx) => {
         if (typeof s?.includeGitStatus === "boolean") state.includeGitStatus = s.includeGitStatus
         if (typeof s?.maxAutoResetChain === "number") state.maxAutoResetChain = s.maxAutoResetChain
         if (typeof s?.singleChat === "boolean") state.singleChat = s.singleChat
+        if (typeof s?.notifyOnReset === "boolean") state.notifyOnReset = s.notifyOnReset
         if (typeof s?.cooldownMinutes === "number") state.cooldownMinutes = s.cooldownMinutes
         if (typeof s?.cooldownMode === "string") state.cooldownMode = s.cooldownMode
       }
+      let notice: any = null
       if (stRes.ok) {
         const st = unwrap(stRes)
         state.active = String(st?.active ?? state.active)
@@ -216,8 +225,10 @@ export default plugin.defineWindow((ctx) => {
           if (auto.Get() !== st.autoReset) auto.Set(st.autoReset)
         }
         if (typeof st?.singleChat === "boolean") state.singleChat = st.singleChat
+        if (typeof st?.notifyOnReset === "boolean") state.notifyOnReset = st.notifyOnReset
         if (typeof st?.cooldownMinutes === "number") state.cooldownMinutes = st.cooldownMinutes
         if (typeof st?.cooldownMode === "string") state.cooldownMode = st.cooldownMode
+        notice = st?.notice ?? null
       }
       if (acRes.ok) {
         const ac = unwrap(acRes)
@@ -227,6 +238,7 @@ export default plugin.defineWindow((ctx) => {
       }
       state.loaded = !!(stRes.ok || acRes.ok)
       refreshUi()
+      if (notice) handleNotice(notice)
       void refreshContext()
       if (notify && state.loaded)
         Toast.Info(T("toast.accountsRefreshed"), state.active ? T("toast.activeAccount", { account: state.active }) : "")
@@ -251,10 +263,15 @@ export default plugin.defineWindow((ctx) => {
     Server.OnEvent("credential.", { allServers: true }).Connect(() => scheduleRefresh())
   } catch {}
   try {
+    // RPC event emitted by the server when a notice (all accounts cooling / retry limit) appears.
+    Server.OnEvent("rpc.opencode-free-limit.", { allServers: true }).Connect(() => scheduleRefresh())
+  } catch {}
+  try {
+    // Quiet periodic refresh keeps cooldowns, the settings summary and notices up to date.
     setInterval(() => {
       if (!state.loaded) return
-      void refreshContext()
-    }, 30_000)
+      void refreshStatus(false)
+    }, 15_000)
   } catch {}
 
   const applyAutoReset = async (enabled: boolean) => {
@@ -278,6 +295,7 @@ export default plugin.defineWindow((ctx) => {
       if (typeof s?.includeGitStatus === "boolean") state.includeGitStatus = s.includeGitStatus
       if (typeof s?.maxAutoResetChain === "number") state.maxAutoResetChain = s.maxAutoResetChain
       if (typeof s?.singleChat === "boolean") state.singleChat = s.singleChat
+      if (typeof s?.notifyOnReset === "boolean") state.notifyOnReset = s.notifyOnReset
       if (typeof s?.cooldownMinutes === "number") state.cooldownMinutes = s.cooldownMinutes
       if (typeof s?.cooldownMode === "string") state.cooldownMode = s.cooldownMode
       refreshUi()
@@ -378,6 +396,11 @@ export default plugin.defineWindow((ctx) => {
       }
       const data = unwrap(res)
       if (data?.ok === false) {
+        if (String(data?.error ?? "") === "all-cooling") {
+          // The server published an all-cooling notice; refresh to open the dialog.
+          void refreshStatus(false)
+          return
+        }
         errorToast(T("toast.resetFailed"), data?.error)
         return
       }
@@ -536,10 +559,19 @@ export default plugin.defineWindow((ctx) => {
 
       if (result?.status === "complete") {
         waiting.Dismiss()
-        Toast.Success(
-          T("toast.accountAdded"),
-          result.label ? T("toast.accountAddedActive", { account: result.label }) : T("toast.done"),
-        )
+        if (result?.duplicate) {
+          Toast.Info(
+            T("toast.accountDuplicateTitle"),
+            result.label
+              ? T("toast.accountDuplicateDesc", { account: result.label })
+              : T("toast.accountDuplicateDescGeneric"),
+          )
+        } else {
+          Toast.Success(
+            T("toast.accountAdded"),
+            result.label ? T("toast.accountAddedActive", { account: result.label }) : T("toast.done"),
+          )
+        }
       } else if (result?.status === "failed") {
         waiting.Dismiss()
         errorToast(T("toast.loginFailed"), result.message ?? T("toast.loginTryAgain"))
@@ -558,6 +590,85 @@ export default plugin.defineWindow((ctx) => {
       void refreshStatus(false)
       refreshUi()
     }
+  }
+
+  // ---- notice dialog (all accounts cooling / could not continue automatically) ----
+  const noticeBodyText = (): string => {
+    const n = state.notice
+    if (!n) return ""
+    const time = n.nearestUntil ? D(Number(n.nearestUntil) || 0, "time") : T("notice.unknownTime")
+    const account = n.nearestLabel || T("common.unknown")
+    if (n.kind === "all-cooling") {
+      return T("notice.allCoolingDesc", {
+        cooling: N(Number(n.cooling) || 0),
+        total: N(Number(n.total) || 0),
+        time,
+        account,
+      })
+    }
+    return T("notice.retryDesc", {
+      ready: N(Number(n.ready) || 0),
+      total: N(Number(n.total) || 0),
+      cooling: N(Number(n.cooling) || 0),
+      time,
+      account,
+    })
+  }
+  const noticeTitleText = (): string =>
+    state.notice?.kind === "all-cooling" ? T("notice.allCoolingTitle") : T("notice.retryTitle")
+  const noticeAddAccount = () => {
+    try {
+      Dialog.Close()
+    } catch {}
+    void addAccountFlow()
+  }
+  const noticeRetry = () => {
+    const sid = String(state.notice?.sessionID || Sessions.Routed()?.id || "")
+    try {
+      Dialog.Close()
+    } catch {}
+    if (sid) void runReset(sid)
+  }
+  const noticeClose = () => {
+    try {
+      Dialog.Close()
+    } catch {}
+  }
+  const showNotice = (n: any) => {
+    state.notice = n
+    refreshUi()
+    // Acknowledge on the server so the same notice is not shown again after a reload.
+    void (async () => {
+      try {
+        await Server.RpcAsync(RPC, "ackNotice", {})
+      } catch {}
+    })()
+    try {
+      Dialog.Open("notice")
+    } catch (e) {
+      // Fallback when the modal dialog cannot be opened: persistent toast with the same actions.
+      try {
+        const actions: any[] = [
+          { label: T("notice.addAccount"), run: () => noticeAddAccount(), variant: n.kind === "all-cooling" ? "primary" : "secondary" },
+        ]
+        if (n.kind !== "all-cooling") {
+          actions.push({ label: T("notice.retry"), run: () => noticeRetry(), variant: "primary" })
+        }
+        actions.push({ label: T("common.close"), run: () => {}, variant: "secondary" })
+        Toast.Show({
+          title: n.kind === "all-cooling" ? T("notice.allCoolingTitle") : T("notice.retryTitle"),
+          description: noticeBodyText(),
+          persistent: true,
+          actions,
+        })
+      } catch {}
+    }
+  }
+  const handleNotice = (n: any) => {
+    const id = String(n?.id ?? "")
+    if (!id || id === lastNoticeID) return
+    lastNoticeID = id
+    showNotice(n)
   }
 
   const disablePluginCompletely = async () => {
@@ -630,6 +741,48 @@ export default plugin.defineWindow((ctx) => {
     })
   } catch (e) {
     console.error("opencode-free-limit: AddDialog failed", e)
+  }
+
+  // ---- modal dialog: all accounts cooling / could not continue automatically ----
+  try {
+    ctx.AddDialog({
+      id: "notice",
+      title: T("notice.dialogTitle"),
+      size: "normal",
+      render: (view: any) =>
+        view.Memo("notice", changed.Version(), () => {
+          const n = state.notice
+          if (!n) return null
+          const isAllCooling = n.kind === "all-cooling"
+          return ui.col({ gap: 12 }, [
+            ui.text(noticeTitleText(), { size: 16 }),
+            ui.text(noticeBodyText(), { color: "text-weak", size: 12 }),
+            ui.row({ gap: 8, wrap: true }, [
+              ui.button({
+                text: T("notice.addAccount"),
+                variant: isAllCooling ? "primary" : "neutral",
+                onPress: () => noticeAddAccount(),
+              }),
+              ...(isAllCooling
+                ? []
+                : [
+                    ui.button({
+                      text: T("notice.retry"),
+                      variant: "primary",
+                      onPress: () => noticeRetry(),
+                    }),
+                  ]),
+              ui.button({
+                text: T("common.close"),
+                variant: "ghost",
+                onPress: () => noticeClose(),
+              }),
+            ]),
+          ])
+        }),
+    })
+  } catch (e) {
+    console.error("opencode-free-limit: AddDialog(notice) failed", e)
   }
 
   // ---- composer pill (context indicator + actions) ----
@@ -809,6 +962,31 @@ export default plugin.defineWindow((ctx) => {
             label: T("settings.budgetOption", { chars: N(o.v), tokens: o.tokens }),
           }))
 
+          const readyAccounts = accounts.filter((a) => !a.cooling)
+          const coolingAccounts = accounts.filter((a) => a.cooling)
+          const nearestCooling = coolingAccounts
+            .slice()
+            .sort(
+              (a, b) =>
+                (Number(a.cooldownUntil) || Number.MAX_SAFE_INTEGER) -
+                (Number(b.cooldownUntil) || Number.MAX_SAFE_INTEGER),
+            )[0]
+          const accountsSummary =
+            accounts.length === 0
+              ? ""
+              : coolingAccounts.length === 0
+                ? T("settings.summaryAllReady", {
+                    ready: N(readyAccounts.length),
+                    total: N(accounts.length),
+                  })
+                : T("settings.summaryCooling", {
+                    ready: N(readyAccounts.length),
+                    total: N(accounts.length),
+                    cooling: N(coolingAccounts.length),
+                    time: D(Number(nearestCooling.cooldownUntil) || Date.now(), "time"),
+                    account: nearestCooling.label || nearestCooling.id || T("common.unknown"),
+                  })
+
           return ui.col({ gap: 16 }, [
             ui.settingsList({ title: T("settings.statusSection") }, [
               ui.settingsRow(
@@ -837,6 +1015,7 @@ export default plugin.defineWindow((ctx) => {
                 }),
               ),
             ]),
+            ...(accountsSummary ? [ui.text(accountsSummary, { color: "text-weak", size: 12 })] : []),
             ui.row({ gap: 8, wrap: true }, [
               ui.button({
                 text: state.busy ? T("settings.resetting") : T("settings.resetButton"),
@@ -931,7 +1110,26 @@ export default plugin.defineWindow((ctx) => {
                   },
                 }),
               ),
+              ui.settingsRow(
+                {
+                  id: "notify-reset",
+                  title: T("settings.notifyTitle"),
+                  description: T("settings.notifyDesc"),
+                },
+                ui.checkbox({
+                  text: T("common.enabled"),
+                  checked: state.notifyOnReset !== false,
+                  onChange: (e: any) => {
+                    const on = !!e.checked
+                    void applySettingsPatch(
+                      { notifyOnReset: on },
+                      on ? T("toast.notifyOnTitle") : T("toast.notifyOffTitle"),
+                    )
+                  },
+                }),
+              ),
             ]),
+            ui.text(T("settings.cooldownModeHelp"), { color: "text-weak", size: 12 }),
             ...(state.singleChat === false
               ? [
                   ui.settingsList({ title: T("settings.handoffSection") }, [

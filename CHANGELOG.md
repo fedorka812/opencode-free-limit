@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.5.0 — 2026-12-31
+
+- **All accounts cooling → a clear dialog instead of a surprise new chat.** In single-chat mode the retry hook no longer falls back to a continuation chat: when no account is ready it stops, publishes a notice (`status.notice` + RPC event `notice`), and the Desktop shows a dialog with the cooling count, the nearest reset time/account and **Add account…**; after retry exhaustion the dialog also offers **Try again**. Automatic new-chat handoff now happens only with `singleChat: false` (manual reset in single-chat mode also never creates a new chat).
+- **Status summary in Settings.** The "OpenCode Free" page shows `Ready: X of N · cooling: Y · nearest reset at HH:MM (account)` under the active account.
+- **System notifications toggle.** New `notifyOnReset` setting and **System notifications** checkbox disable OS notifications (toasts in the app stay); default `true`.
+- **Duplicate account check on sign-in.** `addAccount` snapshots the credential list; if the new login belongs to an account that is already present (same `accountID` or label), the previous active credential is restored, the freshly created duplicate credential is deleted and the UI shows an info toast instead of adding a duplicate.
+- **Narrow-window cooldown settings.** The cooldown mode row now has a short title/description, short option labels and a full-width help line below the card (no more one-word-per-line description next to a centered select). The fallback estimate description is shortened too.
+- **RPC:** `status` returns `notifyOnReset` and a pending `notice`; new `ackNotice`; `waitAccount` returns `duplicate`; RPC event `notice`; `getSettings`/`setSettings` expose `notifyOnReset`.
+
 ## 2.4.1 — 2026-12-31
 
 - **No duplicate auto-reset row in Settings → Plugins.** Removed the `ctx.AddSetting` registration, so **Settings → Extensions → Plugins** no longer shows a separate "OpenCode free-limit auto-reset" row. The toggle stays in the plugin's own **Settings → OpenCode Free**, in the composer pill menu and in `/auto-reset on|off`.

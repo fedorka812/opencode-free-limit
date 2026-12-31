@@ -1,9 +1,9 @@
 id = "opencode-free-limit"
 name = "OpenCode Free Unlimited"
-version = "2.4.1"
+version = "2.5.0"
 contract = "1.22"
 entry = "init.ts"
-description = "Free OpenCode models: same-chat continuation, account rotation, smart cooldowns (reset time from the error, learned recovery), fallback handoff brief, context indicator, EN/RU UI and TUI commands / Бесплатные модели OpenCode: продолжение в одном чате, смена аккаунта, умные кулдауны (время сброса из ошибки, выученное восстановление), запасной конспект, индикатор контекста, EN/RU интерфейс и TUI-команды"
+description = "Free OpenCode models: same-chat continuation, account rotation, smart cooldowns (reset time from the error, learned recovery), all-cooling dialog with add-account, fallback handoff brief, context indicator, EN/RU UI and TUI commands / Бесплатные модели OpenCode: продолжение в одном чате, смена аккаунта, умные кулдауны (время сброса из ошибки, выученное восстановление), окно «все остывают» с добавлением аккаунта, запасной конспект, индикатор контекста, EN/RU интерфейс и TUI-команды"
 capabilities = ["server-rpc"]
 
 [[stores]]
