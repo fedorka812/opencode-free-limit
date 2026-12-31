@@ -18,6 +18,7 @@ const RPC = "opencode-free-limit"
 const CONTINUATION_RE = / — продолжение \d{2}:\d{2}(?: · (.+))?$/
 
 const COOLDOWN_OPTIONS = [0, 60, 120, 240, 480, 720, 1440]
+const COOLDOWN_MODE_OPTIONS = ["smart", "learned", "estimate", "off"] as const
 
 function unwrap(res: any): any {
   const j = res?.json
@@ -78,6 +79,7 @@ export default plugin.defineWindow((ctx) => {
     maxAutoResetChain: 0,
     singleChat: true,
     cooldownMinutes: 480,
+    cooldownMode: "smart",
     // context indicator / brief info for the routed session
     ctxSession: "",
     ctxTokens: 0,
@@ -203,6 +205,7 @@ export default plugin.defineWindow((ctx) => {
         if (typeof s?.maxAutoResetChain === "number") state.maxAutoResetChain = s.maxAutoResetChain
         if (typeof s?.singleChat === "boolean") state.singleChat = s.singleChat
         if (typeof s?.cooldownMinutes === "number") state.cooldownMinutes = s.cooldownMinutes
+        if (typeof s?.cooldownMode === "string") state.cooldownMode = s.cooldownMode
       }
       if (stRes.ok) {
         const st = unwrap(stRes)
@@ -214,6 +217,7 @@ export default plugin.defineWindow((ctx) => {
         }
         if (typeof st?.singleChat === "boolean") state.singleChat = st.singleChat
         if (typeof st?.cooldownMinutes === "number") state.cooldownMinutes = st.cooldownMinutes
+        if (typeof st?.cooldownMode === "string") state.cooldownMode = st.cooldownMode
       }
       if (acRes.ok) {
         const ac = unwrap(acRes)
@@ -275,6 +279,7 @@ export default plugin.defineWindow((ctx) => {
       if (typeof s?.maxAutoResetChain === "number") state.maxAutoResetChain = s.maxAutoResetChain
       if (typeof s?.singleChat === "boolean") state.singleChat = s.singleChat
       if (typeof s?.cooldownMinutes === "number") state.cooldownMinutes = s.cooldownMinutes
+      if (typeof s?.cooldownMode === "string") state.cooldownMode = s.cooldownMode
       refreshUi()
       Toast.Info(okTitle, okDetail ?? "")
       return true
@@ -300,17 +305,44 @@ export default plugin.defineWindow((ctx) => {
     return T("cooldown.minutes", { n: N(minutes) })
   }
 
+  const cooldownModeLabel = (mode: string): string => {
+    const m = String(mode || "smart")
+    const key = COOLDOWN_MODE_OPTIONS.includes(m as any) ? m : "smart"
+    return T("cooldownMode." + key)
+  }
+
+  // Short label for where the cooldown end came from (shown next to the time in the account list).
+  const cooldownSourceLabel = (source: string): string => {
+    switch (String(source || "")) {
+      case "hint-resetsAt":
+      case "hint-message":
+        return T("cooldownSource.hint")
+      case "daily":
+        return T("cooldownSource.daily")
+      case "learned":
+        return T("cooldownSource.learned")
+      case "estimate":
+        return T("cooldownSource.estimate")
+      default:
+        return ""
+    }
+  }
+
   const accountLines = (accounts: any[]): string[] =>
     accounts.map((a) => {
+      const src = a.cooling ? cooldownSourceLabel(a.cooldownSource) : ""
+      const srcSuffix = src ? ` · ${src}` : ""
       if (a.active) {
-        const tail = a.cooling ? ` · ${T("accounts.lineCoolingShort", { minutes: N(Number(a.cooldownLeftMin) || 0) })}` : ""
+        const tail = a.cooling
+          ? ` · ${T("accounts.lineCoolingShort", { minutes: N(Number(a.cooldownLeftMin) || 0) })}${srcSuffix}`
+          : ""
         return `▶ ${a.label} — ${T("accounts.lineActive")}${tail}`
       }
       if (a.cooling) {
         return `⏳ ${a.label} — ${T("accounts.lineCooling", {
           time: D(Number(a.cooldownUntil) || Date.now(), "time"),
           minutes: N(Number(a.cooldownLeftMin) || 0),
-        })}`
+        })}${srcSuffix}`
       }
       return `• ${a.label} — ${T("accounts.lineReady")}`
     })
@@ -737,6 +769,8 @@ export default plugin.defineWindow((ctx) => {
                   const left = N(Number(a.cooldownLeftMin) || 0)
                   const when = D(Number(a.cooldownUntil) || Date.now(), "time")
                   desc = T("accounts.coolingDesc", { time: when, minutes: left })
+                  const srcLabel = cooldownSourceLabel(a.cooldownSource)
+                  if (srcLabel) desc += ` · ${srcLabel}`
                   if (a.active) badge = T("accounts.badgeCooling")
                   else badge = `⏳ ${D(Number(a.cooldownUntil) || Date.now(), "time")}`
                 }
@@ -859,6 +893,26 @@ export default plugin.defineWindow((ctx) => {
               ),
               ui.settingsRow(
                 {
+                  id: "cooldown-mode",
+                  title: T("settings.cooldownModeTitle"),
+                  description: T("settings.cooldownModeDesc"),
+                },
+                ui.select({
+                  value: String(state.cooldownMode || "smart"),
+                  options: COOLDOWN_MODE_OPTIONS.map((m) => ({ value: m, label: cooldownModeLabel(m) })),
+                  onChange: (e: any) => {
+                    const v = String(e?.value ?? "")
+                    if (!COOLDOWN_MODE_OPTIONS.includes(v as any)) return
+                    void applySettingsPatch(
+                      { cooldownMode: v },
+                      T("toast.cooldownSaved"),
+                      cooldownModeLabel(v),
+                    )
+                  },
+                }),
+              ),
+              ui.settingsRow(
+                {
                   id: "cooldown-minutes",
                   title: T("settings.cooldownTitle"),
                   description: T("settings.cooldownDesc"),
@@ -874,45 +928,47 @@ export default plugin.defineWindow((ctx) => {
                 }),
               ),
             ]),
-            ui.settingsList({ title: T("settings.handoffSection") }, [
-              ui.settingsRow(
-                {
-                  id: "handoff-budget",
-                  title: T("settings.handoffBudgetTitle"),
-                  description: T("settings.handoffBudgetDesc"),
-                },
-                ui.select({
-                  value: String(state.handoffBudgetChars || 24000),
-                  options: budgetOptions,
-                  onChange: (e: any) => {
-                    const v = Number(e?.value ?? 0)
-                    if (!v) return
-                    void applySettingsPatch(
-                      { handoffBudgetChars: v },
-                      T("toast.budgetSaved"),
-                      T("settings.budgetOption", { chars: N(v), tokens: `${(v / 3.2 / 1000).toFixed(1)}k` }),
-                    )
-                  },
-                }),
-              ),
-              ui.settingsRow(
-                {
-                  id: "handoff-git",
-                  title: T("settings.handoffGitTitle"),
-                  description: T("settings.handoffGitDesc"),
-                },
-                ui.checkbox({
-                  text: T("common.enabled"),
-                  checked: state.includeGitStatus !== false,
-                  onChange: (e: any) => {
-                    void applySettingsPatch(
-                      { includeGitStatus: !!e.checked },
-                      e?.checked ? T("settings.gitOn") : T("settings.gitOff"),
-                    )
-                  },
-                }),
-              ),
-            ]),
+            state.singleChat !== false
+              ? ui.text(T("settings.handoffHiddenHint"), { color: "text-weak", size: 12 })
+              : ui.settingsList({ title: T("settings.handoffSection") }, [
+                  ui.settingsRow(
+                    {
+                      id: "handoff-budget",
+                      title: T("settings.handoffBudgetTitle"),
+                      description: T("settings.handoffBudgetDesc"),
+                    },
+                    ui.select({
+                      value: String(state.handoffBudgetChars || 24000),
+                      options: budgetOptions,
+                      onChange: (e: any) => {
+                        const v = Number(e?.value ?? 0)
+                        if (!v) return
+                        void applySettingsPatch(
+                          { handoffBudgetChars: v },
+                          T("toast.budgetSaved"),
+                          T("settings.budgetOption", { chars: N(v), tokens: `${(v / 3.2 / 1000).toFixed(1)}k` }),
+                        )
+                      },
+                    }),
+                  ),
+                  ui.settingsRow(
+                    {
+                      id: "handoff-git",
+                      title: T("settings.handoffGitTitle"),
+                      description: T("settings.handoffGitDesc"),
+                    },
+                    ui.checkbox({
+                      text: T("common.enabled"),
+                      checked: state.includeGitStatus !== false,
+                      onChange: (e: any) => {
+                        void applySettingsPatch(
+                          { includeGitStatus: !!e.checked },
+                          e?.checked ? T("settings.gitOn") : T("settings.gitOff"),
+                        )
+                      },
+                    }),
+                  ),
+                ]),
             ui.settingsList({ title: T("settings.briefSection") }, [
               ui.settingsRow(
                 { id: "brief-info", title: T("settings.briefInfoTitle"), description: briefDesc },

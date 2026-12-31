@@ -21,12 +21,10 @@
   "pill.autoOnDetail": "rotates the account automatically",
   "pill.autoOffDetail": "manual only",
   "pill.settings": "Settings & accounts…",
-
   "common.unknown": "unknown",
   "common.enabled": "On",
   "common.copy": "Copy",
   "common.close": "Close",
-
   "toast.accountsRefreshed": "Account list refreshed",
   "toast.activeAccount": "Active: {{account}}",
   "toast.refreshFailed": "Couldn't refresh the list",
@@ -75,12 +73,10 @@
   "toast.singleChatOff": "Will open a new chat with a brief",
   "toast.cooldownSaved": "Account cooldown saved",
   "toast.budgetSaved": "Brief size saved",
-
   "notify.resetTitle": "Limit reset",
   "notify.resetBodySame": "Continuing in the same chat with {{account}}",
   "notify.resetBodyNew": "Continuing in a new chat with {{account}}",
   "notify.resetBodyGeneric": "Continuing",
-
   "accounts.toastTitle": "OpenCode accounts: {{n}}{{active}}",
   "accounts.toastActiveSuffix": " (active: {{account}})",
   "accounts.none": "No accounts found",
@@ -94,9 +90,7 @@
   "accounts.badgeActive": "● active",
   "accounts.badgeCooling": "⏳ cooling",
   "accounts.badgeReady": "○ backup",
-
   "brief.title": "Previous work brief",
-
   "settings.title": "OpenCode Free",
   "settings.description": "OpenCode free models: accounts, limits, auto-continue",
   "settings.statusSection": "Status",
@@ -117,12 +111,13 @@
   "settings.continueSection": "Continue on a limit",
   "settings.singleChatTitle": "Continue in the same chat",
   "settings.singleChatDesc": "Rotate the account, give this chat a fresh native session key for the gateway and retry the request (single chat mode). Falls back to a new chat with a brief if that doesn't work.",
-  "settings.cooldownTitle": "Account cooldown after a limit",
-  "settings.cooldownDesc": "How long to avoid an account that just hit the limit. The gateway's retryAfter is jittered, so this is an estimate; rotation prefers accounts whose window has passed.",
+  "settings.cooldownTitle": "Fallback cooldown estimate",
+  "settings.cooldownDesc": "Used only when no reliable reset time is known: no reset time in the error, no learned daily time and no recovery history for this account. The gateway's retryAfter is jittered, so it is never used.",
   "cooldown.off": "don't track",
   "cooldown.minutes": "{{n}} min",
   "cooldown.hours": "{{n}} h",
-  "settings.handoffSection": "Context handoff for a new chat",
+  "settings.handoffSection": "Fallback: new chat with a brief",
+  "settings.handoffHiddenHint": "The new-chat brief is only a fallback: while “Continue in this chat” is on, it is used only if the same-chat retries fail. Turn off “Continue in this chat” to change the brief size or git option.",
   "settings.handoffBudgetTitle": "Brief size",
   "settings.handoffBudgetDesc": "A new chat receives a compact brief (goal, compacted history, latest turns, files, git) instead of the whole transcript — context does not grow from reset to reset",
   "settings.budgetOption": "{{chars}} chars · ≈{{tokens}} tokens",
@@ -142,7 +137,6 @@
   "settings.disableButton": "Disable the plugin completely…",
   "setting.autoResetTitle": "OpenCode free-limit auto-reset",
   "setting.autoResetDesc": "On a free limit, switch the account automatically and continue the dialog",
-
   "cmd.accounts.title": "OpenCode: free-model accounts",
   "cmd.accounts.desc": "Show all added accounts, cooldowns and the active one",
   "cmd.addAccount.title": "OpenCode: add account",
@@ -158,5 +152,15 @@
   "cmd.disable.title": "OpenCode Free: disable the plugin completely",
   "cmd.disable.desc": "Disable both the interface and the server part (adds -opencode-free-limit to plugins in opencode.json)",
   "cmd.settings.title": "OpenCode Free: settings and accounts",
-  "cmd.settings.desc": "Open the OpenCode Free settings page"
+  "cmd.settings.desc": "Open the OpenCode Free settings page",
+  "settings.cooldownModeTitle": "Account cooldown mode",
+  "settings.cooldownModeDesc": "How long an account that just hit the limit is skipped. Smart: the reset time from the error (resetsAt / “resets at …”), else a clock-only reset time remembered for this account, else its learned recovery window, else the fallback estimate. Learned: explicit reset times from errors + learned recovery window + estimate, without reusing a remembered daily time. Estimate: fallback estimate only. Off: don't track.",
+  "cooldownMode.smart": "Smart — reset time from the error, daily reset time, history, estimate",
+  "cooldownMode.learned": "No daily guess — explicit error time + recovery history + estimate",
+  "cooldownMode.estimate": "Estimate — fallback value only",
+  "cooldownMode.off": "Off — don't track cooldowns",
+  "cooldownSource.hint": "reset time from error",
+  "cooldownSource.daily": "daily reset time",
+  "cooldownSource.learned": "from recovery history",
+  "cooldownSource.estimate": "estimate"
 }

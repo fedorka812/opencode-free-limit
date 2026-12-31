@@ -24,6 +24,7 @@ if ((Test-Path $Target) -and ((Resolve-Path $Target).Path -ieq $src)) {
 $files = @(
     'index.ts',
     'init.ts',
+    'cooldown.ts',
     'tui.tsx',
     'plugin.toml',
     'package.json',

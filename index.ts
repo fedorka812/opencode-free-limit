@@ -5,6 +5,17 @@ import { appendFileSync, copyFileSync, existsSync, readFileSync, statSync, write
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
+import {
+  clampRecoveryMs,
+  computeCooldown,
+  describeHint,
+  learnedWindowMs,
+  normalizeCooldownMode,
+  parseResetHint,
+  type CooldownEntry,
+  type ErrorLike,
+  type ResetHint,
+} from "./cooldown.ts"
 
 // OpenCode Free Unlimited — server half (same folder as init.ts / tui.tsx / plugin.toml).
 //
@@ -37,7 +48,7 @@ const HANDOFF_BUDGET_MAX = 110000
 const COOLDOWN_DEFAULT_MINUTES = 480
 const COOLDOWN_MAX_MINUTES = 1440
 const SAME_CHAT_MAX_RETRIES = 3
-const PROXY_KEYS = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
+const LOCAL_NO_PROXY = ["127.0.0.1", "localhost", "::1"]
 
 type PluginSettings = {
   /** Preferred rotation order (account labels / emails). Unknown labels go after them in API order. */
@@ -50,8 +61,12 @@ type PluginSettings = {
   includeGitStatus?: boolean
   /** Continue in the same chat on a free limit: rotate the account, fresh session affinity, retry. Default true. */
   singleChat?: boolean
-  /** Heuristic account cooldown after a free limit, minutes (gateway does not report the real reset). Default 480, 0 = off. */
+  /** Heuristic account cooldown after a free limit, minutes (used when no reliable reset time is known). Default 480, 0 = off. */
   cooldownMinutes?: number
+  /** How the cooldown is chosen: "smart" (default: reset hint / daily time / learned window / estimate),
+   *  "learned" (explicit hints + learned window + estimate, without reusing a remembered daily time),
+   *  "estimate" (fixed cooldownMinutes only), "off". */
+  cooldownMode?: "smart" | "learned" | "estimate" | "off"
   /** Legacy (v2.0–2.1) transcript cap; kept only for backwards compatibility. */
   maxTranscriptChars?: number
   /** How many automatic resets may chain from one chat (defaults to the number of accounts). */
@@ -66,16 +81,19 @@ type PublicSettings = {
   skipCredentials: string[]
   singleChat: boolean
   cooldownMinutes: number
+  cooldownMode: "smart" | "learned" | "estimate" | "off"
 }
 
 const HANDOFF_BUDGET_CHOICES = [12000, 24000, 48000]
 
 // ---- runtime state (state.json): account cooldowns + per-chat session affinity overrides ----------
 
-type CooldownEntry = { limitedAt: number; until: number; fails: number }
 type AffinityEntry = { affinity: string; createdAt: number; account?: string; rotations: number }
+type RecoveryEntry = { windowMs: number; at: number }
 type RuntimeState = {
   cooldowns?: Record<string, CooldownEntry>
+  /** Learned per-account recovery windows (ms between a free limit and the next successful answer). */
+  recovery?: Record<string, RecoveryEntry>
   affinity?: Record<string, AffinityEntry>
 }
 
@@ -98,32 +116,23 @@ function writeState(state: RuntimeState) {
   }
 }
 
-function cooldownMs(settings: PluginSettings): number {
+function cooldownConfigMinutes(settings: PluginSettings): number {
   const minutes = Number(settings.cooldownMinutes)
-  if (Number.isFinite(minutes) && minutes >= 0) return Math.min(COOLDOWN_MAX_MINUTES, Math.round(minutes)) * 60_000
-  return COOLDOWN_DEFAULT_MINUTES * 60_000
+  if (Number.isFinite(minutes) && minutes >= 0) return Math.min(COOLDOWN_MAX_MINUTES, Math.round(minutes))
+  return COOLDOWN_DEFAULT_MINUTES
 }
 
-/** Record that `label` just hit the free limit. Does not trust gateway retryAfterMs (it is jittered). */
-function markAccountLimited(label: string, settings: PluginSettings): CooldownEntry | null {
-  if (!label) return null
-  const ms = cooldownMs(settings)
-  const now = Date.now()
+/** Record that `label` has just answered successfully after a free limit: the observed gap becomes
+ *  the account's learned recovery window (kept in state.recovery, separate from the active cooldown). */
+function learnRecovery(label: string, since: number | null, now = Date.now()): RecoveryEntry | null {
+  if (!label || !since || since >= now) return null
+  const gap = now - since
+  if (gap < 30 * 60_000) return null // same-burst retry is not a recovery sample
   const st = readState()
-  const cooldowns = st.cooldowns && typeof st.cooldowns === "object" ? st.cooldowns : {}
-  const prev = cooldowns[label]
-  const entry: CooldownEntry = {
-    limitedAt: now,
-    until: ms > 0 ? now + ms : 0,
-    fails: Math.max(0, Number(prev?.fails) || 0) + 1,
-  }
-  // Drop expired entries so the file does not grow forever.
-  for (const key of Object.keys(cooldowns)) {
-    const e = cooldowns[key]
-    if (!e || (e.until && e.until <= now && key !== label)) delete cooldowns[key]
-  }
-  cooldowns[label] = entry
-  writeState({ ...st, cooldowns })
+  const recovery = st.recovery && typeof st.recovery === "object" ? { ...st.recovery } : {}
+  const entry: RecoveryEntry = { windowMs: clampRecoveryMs(gap), at: now }
+  recovery[label] = entry
+  writeState({ ...st, recovery })
   return entry
 }
 
@@ -136,6 +145,38 @@ function clearAccountCooldown(label: string) {
   writeState({ ...st, cooldowns })
 }
 
+/** Record that `label` just hit the free limit. Decision logic lives in cooldown.ts (unit-tested). */
+function markAccountLimited(
+  label: string,
+  settings: PluginSettings,
+  ev: { error?: ErrorLike | null; hint?: ResetHint | null; gapHours?: number } = {},
+  now = Date.now(),
+): CooldownEntry | null {
+  if (!label) return null
+  const st = readState()
+  const cooldowns = st.cooldowns && typeof st.cooldowns === "object" ? st.cooldowns : {}
+  const prev = cooldowns[label]
+  const entry = computeCooldown({
+    mode: normalizeCooldownMode(settings.cooldownMode),
+    cooldownMinutes: cooldownConfigMinutes(settings),
+    prev,
+    error: ev.error ?? null,
+    hint: ev.hint,
+    gapHours: ev.gapHours,
+    learnedWindowMs: st.recovery?.[label]?.windowMs,
+    now,
+  })
+  // Drop expired entries so the file does not grow forever (keep the label itself for learning).
+  for (const key of Object.keys(cooldowns)) {
+    const e = cooldowns[key]
+    const expired = e && (e.until ? e.until <= now : true)
+    if (!e || (key !== label && expired && now - (Number(e.learnedAt) || 0) > 14 * 24 * 3600_000)) delete cooldowns[key]
+  }
+  cooldowns[label] = entry
+  writeState({ ...st, cooldowns })
+  return entry
+}
+
 function cooldownInfo(label: string, now = Date.now()) {
   const entry = readState().cooldowns?.[label]
   const until = Math.max(0, Number(entry?.until) || 0)
@@ -145,6 +186,8 @@ function cooldownInfo(label: string, now = Date.now()) {
     cooldownUntil: cooling ? until : 0,
     cooldownLeftMin: cooling ? Math.max(1, Math.ceil((until - now) / 60_000)) : 0,
     fails: Math.max(0, Number(entry?.fails) || 0),
+    cooldownSource: entry?.source ?? "",
+    hintUntil: Math.max(0, Number(entry?.hintUntil) || 0),
   }
 }
 
@@ -380,6 +423,10 @@ async function listCreds(): Promise<Cred[]> {
   return Array.isArray(data) ? (data as Cred[]) : []
 }
 
+function readCooldownMode(s: PluginSettings): PublicSettings["cooldownMode"] {
+  return normalizeCooldownMode(s.cooldownMode)
+}
+
 function readAutoReset(): boolean {
   try {
     if (!existsSync(AUTO_FILE)) return true
@@ -410,6 +457,7 @@ function effectiveSettings(s: PluginSettings): PublicSettings {
       Number.isFinite(cooldown) && cooldown >= 0
         ? Math.min(COOLDOWN_MAX_MINUTES, Math.round(cooldown))
         : COOLDOWN_DEFAULT_MINUTES,
+    cooldownMode: readCooldownMode(s),
   }
 }
 
@@ -429,6 +477,7 @@ function writeSettingsPatch(patch: Partial<PluginSettings>): PluginSettings {
     "accountOrder",
     "skipCredentials",
     "singleChat",
+    "cooldownMode",
     "cooldownMinutes",
     "handoffBudgetChars",
     "includeGitStatus",
@@ -454,20 +503,22 @@ function writeAutoReset(enabled: boolean) {
   }
 }
 
-// Drop proxy env vars that a launcher may pass into the OpenCode process. A stale HTTP(S)_PROXY
-// pointing at a dead local proxy makes every request fail with ECONNREFUSED; the gateway accepts
-// requests from the genuine client directly and quota is per account, not per IP.
-function cleanProxyEnv() {
-  const removed: string[] = []
-  for (const k of PROXY_KEYS) {
-    if (process.env[k] !== undefined) {
-      removed.push(`${k}=${process.env[k]}`)
-      delete process.env[k]
-    }
+// Make sure OpenCode's own local service calls bypass any configured proxy. Proxy variables
+// (HTTP_PROXY / HTTPS_PROXY / ALL_PROXY) are never removed or modified: other providers may need
+// them, and the free gateway quota is per account, not per IP.
+function ensureLocalNoProxy() {
+  const current = process.env.NO_PROXY ?? process.env.no_proxy ?? ""
+  const items = current
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+  for (const host of LOCAL_NO_PROXY) if (!items.includes(host)) items.push(host)
+  const merged = items.join(",")
+  if (merged !== current) {
+    process.env.NO_PROXY = merged
+    process.env.no_proxy = merged
+    log("NO_PROXY ensured for local OpenCode service:", merged)
   }
-  process.env.NO_PROXY = "127.0.0.1,localhost,::1"
-  process.env.no_proxy = "127.0.0.1,localhost,::1"
-  if (removed.length) log("cleared proxy env inside OpenCode:", removed.join(", "))
 }
 
 function accountKey(c: Cred): string {
@@ -505,6 +556,8 @@ type AccountInfo = {
   cooldownUntil: number
   cooldownLeftMin: number
   fails: number
+  cooldownSource: string
+  hintUntil: number
 }
 
 async function accountsInfo(): Promise<{ active: string; accounts: AccountInfo[] }> {
@@ -1726,6 +1779,8 @@ const FreeLimitRpc = Rpc.define({
                 cooldownUntil: { type: "number" },
                 cooldownLeftMin: { type: "number" },
                 fails: { type: "number" },
+                cooldownSource: { type: "string" },
+                hintUntil: { type: "number" },
               },
               required: ["label", "id", "active"],
             },
@@ -1744,6 +1799,7 @@ const FreeLimitRpc = Rpc.define({
           accountCount: { type: "number" },
           singleChat: { type: "boolean" },
           cooldownMinutes: { type: "number" },
+          cooldownMode: { type: "string" },
         },
         required: ["autoReset", "active", "accountCount"],
       },
@@ -1892,6 +1948,7 @@ const FreeLimitRpc = Rpc.define({
           skipCredentials: { type: "array", items: { type: "string" } },
           singleChat: { type: "boolean" },
           cooldownMinutes: { type: "number" },
+          cooldownMode: { type: "string" },
         },
         required: ["handoffBudgetChars", "includeGitStatus", "maxAutoResetChain", "accountOrder", "skipCredentials", "singleChat", "cooldownMinutes"],
       },
@@ -1905,6 +1962,7 @@ const FreeLimitRpc = Rpc.define({
           maxAutoResetChain: { type: "number" },
           singleChat: { type: "boolean" },
           cooldownMinutes: { type: "number" },
+          cooldownMode: { type: "string" },
         },
         additionalProperties: false,
       },
@@ -1918,6 +1976,7 @@ const FreeLimitRpc = Rpc.define({
           skipCredentials: { type: "array", items: { type: "string" } },
           singleChat: { type: "boolean" },
           cooldownMinutes: { type: "number" },
+          cooldownMode: { type: "string" },
         },
         required: ["handoffBudgetChars", "includeGitStatus", "maxAutoResetChain", "accountOrder", "skipCredentials", "singleChat", "cooldownMinutes"],
       },
@@ -1930,7 +1989,7 @@ export default Plugin.define({
   id: "opencode-free-limit",
   async setup(ctx) {
     log("plugin loaded", ctx?.location?.directory ?? "")
-    cleanProxyEnv()
+    ensureLocalNoProxy()
 
     const resetting = new Set<string>()
     const autoHandled = new Set<string>()
@@ -1955,6 +2014,7 @@ export default Plugin.define({
             accountCount: info.accounts.length,
             singleChat: s.singleChat,
             cooldownMinutes: s.cooldownMinutes,
+            cooldownMode: s.cooldownMode,
           }
         },
         setAutoReset: async (input: any) => {
@@ -2060,6 +2120,10 @@ export default Plugin.define({
           if (typeof input?.cooldownMinutes === "number" && Number.isFinite(input.cooldownMinutes)) {
             patch.cooldownMinutes = Math.max(0, Math.min(COOLDOWN_MAX_MINUTES, Math.round(input.cooldownMinutes)))
           }
+          if (typeof input?.cooldownMode === "string") {
+            const m = input.cooldownMode.toLowerCase()
+            if (m === "smart" || m === "learned" || m === "estimate" || m === "off") patch.cooldownMode = m
+          }
           if (Object.keys(patch).length > 0) writeSettingsPatch(patch)
           log("settings updated", patch)
           return effectiveSettings(readSettings())
@@ -2128,7 +2192,24 @@ export default Plugin.define({
                   const st = readState()
                   if (!st.cooldowns || Object.keys(st.cooldowns).length === 0) return
                   const act = await activeAccount()
-                  if (act?.label && readState().cooldowns?.[act.label]) {
+                  const entry = act?.label ? readState().cooldowns?.[act.label] : undefined
+                  if (act?.label && entry) {
+                    // The account answered again: the time since its limit is a real recovery sample.
+                    // Turn it into the learned recovery window, then clear the cooldown.
+                    const nowMs = Date.now()
+                    // the retry burst after a limit may succeed within seconds (same-chat rotation of the
+                    // just-limited account is impossible, so only count gaps >= 30 min as recoveries)
+                    const gap = entry.limitedAt && nowMs - entry.limitedAt >= 30 * 60_000 ? nowMs - entry.limitedAt : 0
+                    if (gap > 0) {
+                      const learned = learnRecovery(act.label, entry.limitedAt, nowMs)
+                      if (learned) {
+                        log("recovery learned", {
+                          account: act.label,
+                          gapHours: Math.round((gap / 3600_000) * 10) / 10,
+                          windowHours: Math.round((learned.windowMs / 3600_000) * 10) / 10,
+                        })
+                      }
+                    }
                     clearAccountCooldown(act.label)
                     log("cooldown cleared on success", act.label)
                   }
@@ -2213,10 +2294,34 @@ export default Plugin.define({
 
             // Cooldown tracker: record the account that is failing right now. Done even when
             // auto-reset is off so manual rotation/status still know which accounts are cooling.
+            // A reset time is taken from the error itself when the gateway names one (resetsAt field
+            // or "resets at …" text); retryAfterMs is jittered on purpose and never used.
             const act = await activeAccount()
             if (act?.label) {
-              markAccountLimited(act.label, settings)
-              log("free-limit observed", { sessionID: sid, account: act.label, attempt, type })
+              const nowMs = Date.now()
+              const prevCooldown = readState().cooldowns?.[act.label]
+              // time since this account's previous limit, if it was previously limited
+              const gapHours =
+                prevCooldown?.limitedAt && nowMs > prevCooldown.limitedAt
+                  ? Math.round(((nowMs - prevCooldown.limitedAt) / 3600_000) * 10) / 10
+                  : undefined
+              const hint = parseResetHint(err as ErrorLike, nowMs)
+              const entry = markAccountLimited(
+                act.label,
+                settings,
+                { error: err as ErrorLike, hint, gapHours },
+                nowMs,
+              )
+              log("free-limit observed", {
+                sessionID: sid,
+                account: act.label,
+                attempt,
+                type,
+                cooldownSource: entry?.source ?? "",
+                until: entry?.until ? new Date(entry.until).toISOString() : "",
+                hint: hint ? describeHint(hint) : "",
+                gapHours: gapHours ?? null,
+              })
             }
 
             if (!readAutoReset()) return

@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.3.0-orange">
+  <img alt="version" src="https://img.shields.io/badge/version-2.4.0-orange">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="OpenCode Desktop" src="https://img.shields.io/badge/OpenCode-Desktop-6c5ce7">
   <img alt="plugin API" src="https://img.shields.io/badge/plugin%20API-1.22-blue">
@@ -23,7 +23,7 @@
 ## Features
 
 - **Single-chat mode (default, v2.3)** — no more jumping to a new chat on every reset. The gateway ties the free limit to the session affinity headers (`x-opencode-session` / `x-session-affinity`), which OpenCode derives from the session ID. On a free limit the plugin rotates the account, assigns that chat a fresh native-format session affinity through the `model.request` hook, and lets OpenCode retry the very same request — same chat, same message, same history. Verified live: a chat that was getting `429 FreeUsageLimitError` answered on the next attempt with the same account, and an automatic retry after a forced limit finished in ~6 s in the same chat with a new account. Up to 3 same-chat retries per burst; if it still fails, the plugin falls back to the continuation-chat handoff below.
-- **Cooldown tracker** — every free-limit hit is recorded per account (`state.json`) with an estimated recovery window (default 8 h; the gateway's `retryAfter` is jittered and not trustworthy, so it is deliberately not used). Rotation prefers accounts whose window has passed and skips recently limited ones; if every account is cooling, the one whose window ends soonest is picked. Cooldowns show up in the account list (⏳ + time left) and are cleared as soon as the account answers successfully.
+- **Smart cooldown tracker** — every free-limit hit is recorded per account (`state.json`). The cooldown end is chosen from the most trustworthy source available: (1) a reset time named in the error itself — OpenCode Console's `resetsAt` field ("OpenCode Console names it `resetsAt` in every protocol's error envelope") or message text like "You've used today's free messages. They reset at 21:00." (also `5:30 AM · 10/29/2026`, `Oct 28, 2026, 8:00 PM`, `in 2 hours`); (2) a clock-only reset time remembered for that account (its daily reset time-of-day); (3) the account's learned recovery window — the real time between a limit and its next successful answer (≤1 h → 2 h, 2–4 h → 4 h, 5–11 h → 12 h, 12–23 h → 18 h, 24 h+ → 24 h); (4) the configured `cooldownMinutes` estimate (default 8 h). The gateway's `retryAfter` is jittered on purpose (OpenCode's own `free_limit.rs`: "OpenCode Console jitters a free-tier refusal's retry-after on purpose, so it is no reset time"), so it is never used. Rotation prefers accounts whose window has passed and skips recently limited ones; if every account is cooling, the one whose window ends soonest is picked. Cooldowns show up in the account list (⏳ + time left + the source) and are cleared as soon as the account answers successfully.
 - **Quick account switch** — *Сменить аккаунт* / `/rotate-account` / RPC `rotate` rotates the credential and (in single-chat mode) refreshes the chat's session affinity without creating a new chat or sending a message — useful even before the limit hits.
 - **Context indicator + brief preview** — the composer pill shows context usage (`OpenCode Free · 50%`), the pill menu has *Показать конспект* / *Скопировать конспект* (the brief of the current continuation chat or the last saved `last-handoff.md`), and **Settings → OpenCode Free** shows brief stats with the same buttons. `/brief` shows it in the GUI and in the TUI.
 - **Localization (EN / RU) + TUI part** — all GUI strings live in `locales/en.json` / `locales/ru.json` and follow the Desktop interface language. `tui.tsx` adds a terminal-UI half: `/rotate-account`, `/accounts`, `/auto-reset [on|off]`, `/brief`, `/limit-status` and a footer context indicator (`OC Free · 8 330 (4%)`).
@@ -35,7 +35,7 @@
 - **Desktop UI inside one folder** — a composer pill, a **Settings → OpenCode Free** page (active account, cooldown-aware account list, reset / switch / add / refresh buttons, auto-reset checkbox, single-chat and cooldown settings, brief preview, full-disable button), a checkbox in **Settings → Plugins**, slash commands and command-palette entries (`mod+alt+r`, `mod+alt+a`).
 - **Continuation chat opens itself** (when one is created) — the new chat is focused automatically, with a toast and a system notification.
 - **Full on/off switch** — the Desktop plugin switch only hides the UI; this plugin can disable itself completely (UI + server + hooks) by adding `"-opencode-free-limit"` to `plugins` in `opencode.json`, and `scripts/toggle.ps1` brings it back.
-- **No network tricks** — quota is per account, not per IP, so no proxy is needed. On load the plugin only removes stale `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` variables from the OpenCode process and leaves the rest of the system alone.
+- **No network tricks, proxy-friendly** — quota is per account, not per IP, so the free gateway itself needs no proxy. The plugin never strips or changes `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`: other providers that need a local proxy keep working. On load it only makes sure `NO_PROXY` includes `127.0.0.1,localhost,::1` so OpenCode's own local service calls bypass the proxy.
 - **Local & transparent** — readable TypeScript sources, human-readable `reset-limit.log`, no data leaves your machine except the normal OpenCode requests.
 
 ## How it works
@@ -55,7 +55,7 @@ flowchart LR
     I --> J[Create continuation chat + same model/agent<br/>store brief as context block + send prompt]
 ```
 
-1. The next valid OAuth credential of the `opencode` integration is chosen (one per account, in the order defined by `settings.json`), preferring accounts whose cooldown window has passed.
+1. The limit is recorded in the cooldown tracker (reset time from the error, else the account's daily reset time, else its learned recovery window, else the estimate) and the next valid OAuth credential of the `opencode` integration is chosen (one per account, in the order defined by `settings.json`), preferring accounts whose cooldown window has passed.
 2. `ctx.credential.activate` switches the active account; the plugin waits ~2.5 s so the model catalog is refreshed and the request does not hit “Model unavailable”.
 3. **Single-chat path (default).** The plugin generates a fresh native-format session ID (`ses_` + 12 hex timestamp + 14 base62 chars, same shape as OpenCode's own IDs), stores it in `state.json` keyed by the chat's original affinity, and the `model.request` hook rewrites `x-opencode-session`, `x-session-affinity`, `X-Session-Id` and `x-opencode-session-id` for every request of that chat (including children/forks). The gateway treats the chat as a new session, so the limit no longer applies. In auto mode the `retry` hook returns `{ retry: true, delay: 3000 }` and OpenCode re-runs the same model call — no new chat, no handoff. The `http.response` hook clears the cooldown and the retry counter as soon as the account answers.
 4. **Fallback (new chat with a brief).** A compact handoff brief is assembled from the source chat (budget 4 000–110 000 chars, default 24 000):
@@ -133,6 +133,7 @@ Copy `settings.example.json` to `settings.json` in the plugin folder and edit it
 {
   "accountOrder": ["first@example.com", "second@example.com"],
   "skipCredentials": ["cred_stale_login_id"],
+  "cooldownMode": "smart",
   "handoffBudgetChars": 24000,
   "includeGitStatus": true
 }
@@ -143,7 +144,8 @@ Copy `settings.example.json` to `settings.json` in the plugin folder and edit it
 | `accountOrder` | `string[]` | Preferred rotation order (account labels, e.g. emails). Accounts not listed are appended in OpenCode's order. |
 | `skipCredentials` | `string[]` | Credential IDs to ignore (for example an old login of an account that has a newer credential). |
 | `singleChat` | `boolean` | Continue in the same chat on a free limit: rotate the account, fresh native session affinity, retry the request. Default `true`. Set `false` for the v2.2 new-chat-with-brief flow only. |
-| `cooldownMinutes` | `number` | Heuristic account cooldown after a free limit, minutes (0 = don't track, max 1440). Default `480`. The gateway's `retryAfter` is jittered, so this is an estimate. |
+| `cooldownMode` | `"smart" \| "learned" \| "estimate" \| "off"` | How the cooldown end is chosen. `smart` (default): reset time from the error (resetsAt / message text) → account's daily reset time → learned recovery window → estimate. `learned`: explicit reset times from errors + learned recovery window + estimate, without reusing a remembered daily time (no daily guess). `estimate`: fixed `cooldownMinutes` only. `off`: don't track. Also editable in **Settings → OpenCode Free → Account cooldown mode**. |
+| `cooldownMinutes` | `number` | Fallback cooldown estimate in minutes (max 1440). Default `480` (8 h). Used only when no reset time / learned window is known. `0` = no fallback estimate. |
 | `handoffBudgetChars` | `number` | Upper bound for the handoff brief in characters (4 000–110 000). Default `24000`. Also editable in **Settings → OpenCode Free → Brief size**. |
 | `includeGitStatus` | `boolean` | Include `git status --short --branch` and `git diff --stat` of the session directory into the brief. Default `true`. |
 | `maxAutoResetChain` | `number` | Upper bound for chained automatic resets/retries (same-chat retries are also capped at 3 per burst). Defaults to the number of accounts. |
@@ -158,7 +160,7 @@ Copy `settings.example.json` to `settings.json` in the plugin folder and edit it
 | Slash commands (GUI) | `/reset-limit [text]` — rotate and continue · `/rotate-account` — switch account only · `/brief` — show the brief · `/accounts` — accounts + cooldowns · `/add-account` — device-code login · `/auto-reset on\|off` — toggle auto-reset |
 | TUI (`tui.tsx`) | `/rotate-account` · `/accounts` · `/auto-reset [on\|off]` · `/brief` · `/limit-status` · footer indicator `OC Free · tokens (NN%)` |
 | Command palette | **OpenCode: сбросить лимит и продолжить** (`mod+alt+r`) · **OpenCode Free: настройки и аккаунты** (`mod+alt+a`) · **OpenCode Free: выключить плагин полностью** |
-| Settings | **Settings → OpenCode Free** — status, active account, cooldown-aware account list, buttons (reset / switch / add / refresh), **Continue on a limit** (single-chat toggle, cooldown duration), **Context handoff** (brief size, git status), **Latest brief** (show / copy), full disable · **Settings → Plugins** checkbox for auto-reset |
+| Settings | **Settings → OpenCode Free** — status, active account, cooldown-aware account list (time left + source of the cooldown time), buttons (reset / switch / add / refresh), **Continue on a limit** (single-chat toggle, cooldown mode, fallback cooldown estimate), **Fallback: new chat with a brief** (shown only when single-chat continuation is turned off; a hint explains it is only a fallback — brief size, git status), **Latest brief** (show / copy), full disable · **Settings → Plugins** checkbox for auto-reset |
 | Auto-reset | On a `provider.free-limit` error the plugin rotates the account, gives the chat a fresh session affinity and retries the same request in the same chat; if that still fails it opens the continuation chat with a brief. A toast and a system notification report the result |
 
 > **Tip:** keep 3–5 accounts signed in. Free quotas are usually restored after a few hours, so an account that hit its limit earlier in the day shows up as ready again for the next rotation.
@@ -208,7 +210,8 @@ Disable the plugin, then delete the folder `~/.config/opencode/plugins/opencode-
 
 | File | Purpose |
 | --- | --- |
-| `index.ts` | Server half: `/reset-limit` command, RPC `opencode-free-limit` (`accounts`, `status`, `setAutoReset`, `getSettings`, `setSettings`, `reset`, `rotate`, `brief`, `context`, `addAccount`, `waitAccount`, `disable`), `retry` / `model.request` / `http.response` hooks, single-chat session-affinity override, cooldown tracker, smart handoff brief + instruction entry, credential rotation, proxy-env cleanup, full-disable config edit. |
+| `index.ts` | Server half: `/reset-limit` command, RPC `opencode-free-limit` (`accounts`, `status`, `setAutoReset`, `getSettings`, `setSettings`, `reset`, `rotate`, `brief`, `context`, `addAccount`, `waitAccount`, `disable`), `retry` / `model.request` / `http.response` hooks, single-chat session-affinity override, cooldown tracker, smart handoff brief + instruction entry, credential rotation, local `NO_PROXY` guard (proxy settings are left untouched), full-disable config edit. |
+| `cooldown.ts` | Pure cooldown logic: reset-time parsing from the error (`resetsAt` field, "resets at …" texts in several date/time formats, relative "in N hours"), daily reset time-of-day, learned recovery windows and the cooldown decision modes. Unit-tested by `scripts/test-cooldown.ts`. |
 | `init.ts` | Desktop GUI half (localized): composer pill with context indicator and brief actions, Settings page (accounts with cooldowns, single-chat and cooldown settings, brief preview, full disable), Settings → Plugins checkbox, slash commands, palette commands, continuation-chat auto-open, toasts and notifications. |
 | `tui.tsx` | Terminal UI half: `/rotate-account`, `/accounts`, `/auto-reset [on\|off]`, `/brief`, `/limit-status` and a footer context indicator. Loads automatically for local plugins (`tui.tsx` at the folder root). |
 | `locales/en.json`, `locales/ru.json` | GUI translation catalogs (English fallback + Russian); the Desktop picks the one matching the interface language. |
@@ -216,6 +219,7 @@ Disable the plugin, then delete the folder `~/.config/opencode/plugins/opencode-
 | `scripts/toggle.ps1`, `toggle.cmd` | Full enable/disable helper for `opencode.json` (Windows). |
 | `scripts/install.ps1` | Copies the plugin files into `~/.config/opencode/plugins/opencode-free-limit` (Windows). |
 | `settings.example.json` | Example of the optional per-user `settings.json`. |
+| `scripts/test-cooldown.ts` | Unit tests for `cooldown.ts` (`bun scripts/test-cooldown.ts` or `node scripts/test-cooldown.ts`), run in CI. |
 | `auto-reset.json` | Runtime toggle, created/updated by the plugin (git-ignored). |
 | `state.json` | Runtime state: per-account cooldowns and per-chat session-affinity overrides (git-ignored). |
 | `last-handoff.md` | Copy of the last handoff brief written into a continuation chat (git-ignored) — inspect it to see exactly what was transferred. |
@@ -227,11 +231,12 @@ Runtime files (`settings.json`, `auto-reset.json`, `state.json`, `reset-limit.lo
 
 - **A chat still shows the free-limit error after switching.** With single-chat mode on (default) press *Сбросить лимит и продолжить* / `/reset-limit` in that chat: the plugin rotates the account and gives the chat a fresh gateway session affinity so it continues in place. If you turned single-chat mode off, keep working in the continuation chat the plugin opened and don't send new messages into the old chat.
 - **The same chat keeps hitting the limit after rotation.** Up to 3 same-chat retries are made, then the plugin falls back to a new chat with a brief. Check `reset-limit.log` for `same-chat retry scheduled` / `same-chat retry limit reached` lines; all accounts may be cooling or the gateway may have changed its affinity handling.
-- **An account is skipped by rotation.** It is cooling after a recent limit: the account list shows ⏳ and the time left. Lower `cooldownMinutes` in settings if you want rotation to retry it sooner. A successful answer clears the cooldown automatically.
+- **An account is skipped by rotation.** It is cooling after a recent limit: the account list shows ⏳, the time left and where the time came from (reset time from error / daily reset time / recovery history / estimate). The account is tried again once the cooldown ends; a successful answer clears the cooldown earlier. If the estimate is too long for you, switch the cooldown mode to *Estimate* and set a shorter fallback, or to *Off*.
+- **Cooldown says «estimate» although the error had a reset time.** Only certain gateway errors name a reset time (`resetsAt` field or a message like "They reset at 21:00"); the plain `FreeUsageLimitError` used today has none. After the account has answered at least once after a limit, its learned recovery window replaces the estimate automatically.
 - **“Model unavailable” right after rotation.** The provider catalog reloads asynchronously; the plugin already waits 2.5 s. If you rotated manually through OpenCode's own UI, wait a moment and send the message again.
 - **No accounts in the list.** Sign in to at least one OpenCode account in OpenCode Desktop / CLI, then press *Обновить* or restart OpenCode.
 - **The plugin is not visible.** Check that `plugin.toml`, `index.ts` and `init.ts` are in `~/.config/opencode/plugins/opencode-free-limit/`, that `opencode.json` has no `"-opencode-free-limit"` entry, restart Desktop and accept the trust prompt.
-- **Stale proxy errors after using an old launcher.** The plugin removes proxy variables inside OpenCode's own process on load; remove proxy assignments from any custom launcher/script so other tools are not affected.
+- **A provider needs a proxy.** Proxy variables are left untouched by the plugin. Set `HTTPS_PROXY` / `HTTP_PROXY` (for example `http://127.0.0.1:10809`) and `NO_PROXY=127.0.0.1,localhost,::1` in the environment and fully restart OpenCode — the `opencode-cli serve --service` process must restart too so it inherits them.
 - **Duplicate accounts / an old login keeps getting picked.** Read credential IDs from the plugin's accounts list (or RPC `accounts`) and put stale ones into `skipCredentials` in `settings.json`.
 
 ## Privacy and fair use

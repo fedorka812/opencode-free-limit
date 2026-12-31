@@ -35,10 +35,14 @@ jobs:
               if sorted(re.findall(r"\{\{(\w+)\}\}", en[k])) != sorted(re.findall(r"\{\{(\w+)\}\}", ru[k])):
                   print("placeholder mismatch:", k); bad = True
           srcs = "\n".join(pathlib.Path(f).read_text(encoding="utf-8") for f in ("index.ts", "init.ts"))
-          used = set(re.findall(r'T\("([A-Za-z0-9_.]+)"', srcs))
+          used = set(re.findall(r'T\("([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*)"', srcs))
           missing = sorted(k for k in used if k not in en)
           if missing:
               print("T() keys missing in locales/en.json:", missing); bad = True
+          # prefixed keys built dynamically: T("prefix." + name)
+          for prefix in re.findall(r'T\("([A-Za-z0-9_]+\.)"\s*\+', srcs):
+              if not any(k.startswith(prefix) for k in en):
+                  print("no locale keys for dynamic prefix:", prefix); bad = True
           print(f"locales OK: {len(en)} keys, {len(used)} used in GUI")
           sys.exit(1 if bad else 0)
           PY
@@ -52,7 +56,7 @@ jobs:
           for n in need:
               if n not in toml:
                   print("manifest missing:", n); sys.exit(1)
-          for f in ("index.ts", "init.ts", "tui.tsx", "plugin.toml", "locales/en.json", "locales/ru.json", "scripts/toggle.ps1"):
+          for f in ("index.ts", "init.ts", "cooldown.ts", "tui.tsx", "plugin.toml", "locales/en.json", "locales/ru.json", "scripts/toggle.ps1", "scripts/test-cooldown.ts"):
               if not pathlib.Path(f).exists():
                   print("missing file:", f); sys.exit(1)
           print("manifest OK")
@@ -82,12 +86,15 @@ jobs:
         run: |
           bun -e '
             import { readFileSync } from "node:fs";
-            for (const [p, loader] of [["index.ts", "ts"], ["init.ts", "ts"], ["tui.tsx", "tsx"]]) {
+            for (const [p, loader] of [["index.ts", "ts"], ["init.ts", "ts"], ["cooldown.ts", "ts"], ["tui.tsx", "tsx"], ["scripts/test-cooldown.ts", "ts"]]) {
               const t = new Bun.Transpiler({ loader });
               t.transformSync(readFileSync(p, "utf8"));
               console.log("TRANSPILE OK", p);
             }
           '
+
+      - name: Cooldown reset-hint parser tests
+        run: bun scripts/test-cooldown.ts
 
       - name: Test full-disable config editing helper (add / remove round-trip, JSONC, no plugins key)
         shell: pwsh

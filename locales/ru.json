@@ -21,12 +21,10 @@
   "pill.autoOnDetail": "сам сменит аккаунт",
   "pill.autoOffDetail": "только вручную",
   "pill.settings": "Настройки и аккаунты…",
-
   "common.unknown": "неизвестен",
   "common.enabled": "Включён",
   "common.copy": "Скопировать",
   "common.close": "Закрыть",
-
   "toast.accountsRefreshed": "Список аккаунтов обновлён",
   "toast.activeAccount": "Активен: {{account}}",
   "toast.refreshFailed": "Не удалось обновить список",
@@ -75,12 +73,10 @@
   "toast.singleChatOff": "Будет открыт новый чат с конспектом",
   "toast.cooldownSaved": "Кулдаун аккаунта сохранён",
   "toast.budgetSaved": "Размер конспекта сохранён",
-
   "notify.resetTitle": "Лимит сброшен",
   "notify.resetBodySame": "Продолжаем в этом же чате с аккаунтом {{account}}",
   "notify.resetBodyNew": "Продолжаем в новом чате с аккаунтом {{account}}",
   "notify.resetBodyGeneric": "Продолжаем",
-
   "accounts.toastTitle": "Аккаунты OpenCode: {{n}}{{active}}",
   "accounts.toastActiveSuffix": " (активен {{account}})",
   "accounts.none": "Аккаунты не найдены",
@@ -94,9 +90,7 @@
   "accounts.badgeActive": "● активен",
   "accounts.badgeCooling": "⏳ остывает",
   "accounts.badgeReady": "○ резерв",
-
   "brief.title": "Конспект предыдущей работы",
-
   "settings.title": "OpenCode Free",
   "settings.description": "Бесплатные модели OpenCode: аккаунты, лимиты, автопродолжение",
   "settings.statusSection": "Статус",
@@ -117,12 +111,13 @@
   "settings.continueSection": "Продолжение при лимите",
   "settings.singleChatTitle": "Продолжать в этом же чате",
   "settings.singleChatDesc": "Сменить аккаунт, выдать этому чату новый native-ключ сессии для шлюза и повторить запрос (режим одного чата). Если не получится — откроется новый чат с конспектом.",
-  "settings.cooldownTitle": "Кулдаун аккаунта после лимита",
-  "settings.cooldownDesc": "Сколько не выбирать аккаунт, который только что упёрся в лимит. retryAfter шлюза джиттерится, поэтому это оценка; ротация предпочитает аккаунты, у которых окно уже прошло.",
+  "settings.cooldownTitle": "Запасная оценка кулдауна",
+  "settings.cooldownDesc": "Используется только когда надёжное время сброса неизвестно: в ошибке нет времени, у аккаунта ещё нет выученного времени суток и истории восстановления. retryAfter шлюза джиттерится, поэтому не используется.",
   "cooldown.off": "не отслеживать",
   "cooldown.minutes": "{{n}} мин",
   "cooldown.hours": "{{n}} ч",
-  "settings.handoffSection": "Перенос контекста при сбросе в новый чат",
+  "settings.handoffSection": "Запасной вариант: новый чат с конспектом",
+  "settings.handoffHiddenHint": "Конспект для нового чата — запасной вариант: при включённом продолжении в этом же чате он нужен, только если повторы в этом же чате не сработали. Выключите «Продолжать в этом же чате», чтобы изменить размер конспекта или учитывать git.",
   "settings.handoffBudgetTitle": "Размер конспекта",
   "settings.handoffBudgetDesc": "Новый чат получает компактный конспект (цель, сжатая история, последние реплики, файлы, git) вместо всей переписки — контекст не растёт от сброса к сбросу",
   "settings.budgetOption": "{{chars}} знаков · ≈{{tokens}} токенов",
@@ -142,7 +137,6 @@
   "settings.disableButton": "Выключить плагин полностью…",
   "setting.autoResetTitle": "Авто-сброс лимита OpenCode",
   "setting.autoResetDesc": "При ошибке бесплатного лимита автоматически сменить аккаунт и продолжить диалог",
-
   "cmd.accounts.title": "OpenCode: аккаунты бесплатной модели",
   "cmd.accounts.desc": "Показать все добавленные аккаунты, кулдауны и активный",
   "cmd.addAccount.title": "OpenCode: добавить аккаунт",
@@ -158,5 +152,15 @@
   "cmd.disable.title": "OpenCode Free: выключить плагин полностью",
   "cmd.disable.desc": "Отключить и интерфейс, и серверную часть (добавляет -opencode-free-limit в plugins в opencode.json)",
   "cmd.settings.title": "OpenCode Free: настройки и аккаунты",
-  "cmd.settings.desc": "Открыть страницу настроек OpenCode Free"
+  "cmd.settings.desc": "Открыть страницу настроек OpenCode Free",
+  "settings.cooldownModeTitle": "Режим кулдауна аккаунта",
+  "settings.cooldownModeDesc": "Сколько не выбирать аккаунт, который только что упёрся в лимит. Умный: время сброса из ошибки (resetsAt / «resets at …»), иначе запомненное для аккаунта время суток сброса, иначе выученное окно восстановления, иначе запасная оценка. Без догадок: явное время сброса из ошибок + выученное окно восстановления + оценка, без повторного использования запомненного времени суток. Оценка: только запасное значение. Выкл: не отслеживать.",
+  "cooldownMode.smart": "Умный — время сброса из ошибки, время суток, история, оценка",
+  "cooldownMode.learned": "Без догадок — явное время из ошибки + история восстановления + оценка",
+  "cooldownMode.estimate": "Оценка — только запасное значение",
+  "cooldownMode.off": "Выкл — не отслеживать кулдауны",
+  "cooldownSource.hint": "время сброса из ошибки",
+  "cooldownSource.daily": "время суток сброса",
+  "cooldownSource.learned": "по истории восстановления",
+  "cooldownSource.estimate": "оценка"
 }
