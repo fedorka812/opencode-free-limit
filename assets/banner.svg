@@ -86,5 +86,5 @@
   </g>
 
   <!-- version label -->
-  <text x="1214" y="52" text-anchor="end" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="14" font-weight="600" fill="#7f8db0">v2.4.0 · plugin API 1.22</text>
+  <text x="1214" y="52" text-anchor="end" font-family="Inter, 'Segoe UI', system-ui, -apple-system, sans-serif" font-size="14" font-weight="600" fill="#7f8db0">v2.4.1 · plugin API 1.22</text>
 </svg>

@@ -8,8 +8,7 @@ import { Show, createMemo } from "solid-js"
 //   /rotate-account      switch to the next account without a new chat
 //   /accounts            accounts, cooldowns and the active one
 //   /auto-reset [on|off] toggle automatic rotation on a free limit
-//   /brief               show the latest context handoff brief
-//   /limit-status        active account, context usage and brief stats
+//   /limit-status        active account and context usage (plus brief stats in fallback mode)
 // (`/reset-limit [text]` is registered by the server half and works in the TUI too.)
 //
 // The footer indicator shows the current chat context usage ("OC Free · 8 330 (4%)").
@@ -213,42 +212,11 @@ export default Plugin.define({
           },
         },
         {
-          id: "opencode-free-limit.brief",
-          title: t("OpenCode Free: show brief", "OpenCode Free: показать конспект"),
-          description: t("Show the latest context handoff brief", "Показать последний конспект переноса контекста"),
-          group: "OpenCode Free",
-          slash: { name: "brief" },
-          run: async () => {
-            try {
-              const sid = currentSessionID(context)
-              const out = await rpc(context, "brief", sid ? { sessionID: sid } : {})
-              if (!out?.exists) {
-                return toast(
-                  context,
-                  t(
-                    "No brief yet — it appears after the first handoff to a new chat",
-                    "Конспекта пока нет — он появится после первого переноса в новый чат",
-                  ),
-                )
-              }
-              const text = String(out.text ?? "")
-              const preview = text.length > 2400 ? text.slice(0, 2400) + "\n…" : text
-              const stats = `${fmt(Number(out.chars) || text.length)} ${t("chars", "знаков")} · ≈${fmt(Number(out.tokensEst) || 0)} ${t("tokens", "токенов")}`
-              await context.ui.dialog.alert({
-                title: `${t("Previous work brief", "Конспект предыдущей работы")} · ${stats}`,
-                message: preview,
-              })
-            } catch (e) {
-              toast(context, String(e), "error")
-            }
-          },
-        },
-        {
           id: "opencode-free-limit.status",
           title: t("OpenCode Free: status", "OpenCode Free: статус"),
           description: t(
-            "Active account, context usage and brief stats",
-            "Активный аккаунт, контекст и размер конспекта",
+            "Active account, context usage and cooldown mode",
+            "Активный аккаунт, контекст и режим кулдауна",
           ),
           group: "OpenCode Free",
           slash: { name: "limit-status" },
@@ -261,10 +229,14 @@ export default Plugin.define({
               ])
               const lines = [
                 `${t("Active account", "Активный аккаунт")}: ${st?.active || t("unknown", "неизвестен")} (${st?.accountCount ?? "?"})`,
-                `${t("Auto-reset", "Авто-сброс")}: ${st?.autoReset ? t("on", "вкл") : t("off", "выкл")} · ${t("same chat", "один чат")}: ${st?.singleChat !== false ? t("on", "вкл") : t("off", "выкл")} · ${t("cooldown", "кулдаун")}: ${st?.cooldownMinutes ?? "?"} ${t("min", "мин")}`,
+                `${t("Auto-reset", "Авто-сброс")}: ${st?.autoReset ? t("on", "вкл") : t("off", "выкл")} · ${t("same chat", "один чат")}: ${st?.singleChat !== false ? t("on", "вкл") : t("off", "выкл")} · ${t("cooldown", "кулдаун")}: ${st?.cooldownMode ?? "smart"} / ${st?.cooldownMinutes ?? "?"} ${t("min", "мин")}`,
                 `${t("Context", "Контекст")}: ${ctx?.tokens ? `${fmt(ctx.tokens)} / ${fmt(ctx.limit)} (${ctx.percent}%)` : t("no data yet", "пока нет данных")}`,
-                `${t("Brief", "Конспект")}: ${ctx?.briefExists ? `${fmt(ctx.briefChars)} ${t("chars", "знаков")} · ≈${fmt(ctx.briefTokens)} ${t("tokens", "токенов")}` : t("none", "нет")}`,
               ]
+              if (st?.singleChat === false) {
+                lines.push(
+                  `${t("Brief", "Конспект")}: ${ctx?.briefExists ? `${fmt(ctx.briefChars)} ${t("chars", "знаков")} · ≈${fmt(ctx.briefTokens)} ${t("tokens", "токенов")}` : t("none", "нет")}`,
+                )
+              }
               await context.ui.dialog.alert({ title: "OpenCode Free · " + t("status", "статус"), message: lines.join("\n") })
             } catch (e) {
               toast(context, String(e), "error")

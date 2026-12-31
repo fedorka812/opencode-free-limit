@@ -4,14 +4,14 @@ import ui from "@opencode/ui"
 // OpenCode Free Unlimited — GUI half (server half is index.ts in the same folder).
 //
 // UI (all strings are localized through locales/en.json + locales/ru.json):
-// - Composer pill "OpenCode Free · NN%": context indicator, reset & continue (same chat or new chat
-//   with a brief), quick account switch, show/copy brief, accounts, add account, auto-reset toggle.
+// - Composer pill "OpenCode Free · NN%": context indicator, reset & continue (same chat; new chat
+//   with a brief only as a fallback), quick account switch, accounts, add account, auto-reset toggle.
 // - Settings page "OpenCode Free": active account, cooldown-aware account list, buttons, single-chat
-//   mode, cooldown duration, handoff brief settings, brief preview/copy, full disable.
-// - Settings > Plugins checkbox for auto-reset.
-// - Slash commands: /reset-limit (server), /rotate-account, /brief, /accounts, /add-account,
+//   mode, cooldown mode/duration, full disable. Fallback brief settings + preview appear only when
+//   single-chat continuation is turned off.
+// - Slash commands: /reset-limit (server), /rotate-account, /accounts, /add-account,
 //   /auto-reset on|off.
-// - Palette: reset (mod+alt+r), settings (mod+alt+a), rotate, brief, disable.
+// - Palette: reset (mod+alt+r), settings (mod+alt+a), rotate, disable.
 // - Auto-opens continuation chats (title ends with "— продолжение HH:MM · account") + toast/notification.
 
 const RPC = "opencode-free-limit"
@@ -652,9 +652,6 @@ export default plugin.defineWindow((ctx) => {
           : pct > 0
             ? T("pill.labelWithContext", { percent: N(pct) })
             : T("pill.label")
-        const briefLine = state.briefExists
-          ? T("pill.briefDetail", { chars: N(state.briefChars), tokens: N(state.briefTokens) })
-          : undefined
         const rows: any[] = [
           {
             id: "reset",
@@ -688,22 +685,29 @@ export default plugin.defineWindow((ctx) => {
             }),
           })
         }
-        rows.push({
-          id: "brief-show",
-          label: T("pill.showBrief"),
-          detail: briefLine,
-          run: () => {
-            void showBrief()
-          },
-        })
-        rows.push({
-          id: "brief-copy",
-          label: T("pill.copyBrief"),
-          detail: briefLine,
-          run: () => {
-            void copyBrief()
-          },
-        })
+        // Brief actions belong to the fallback new-chat flow; in the default single-chat mode they
+        // are hidden so the menu stays focused on continuing in this chat.
+        if (state.singleChat === false) {
+          const briefLine = state.briefExists
+            ? T("pill.briefDetail", { chars: N(state.briefChars), tokens: N(state.briefTokens) })
+            : undefined
+          rows.push({
+            id: "brief-show",
+            label: T("pill.showBrief"),
+            detail: briefLine,
+            run: () => {
+              void showBrief()
+            },
+          })
+          rows.push({
+            id: "brief-copy",
+            label: T("pill.copyBrief"),
+            detail: briefLine,
+            run: () => {
+              void copyBrief()
+            },
+          })
+        }
         rows.push(
           {
             id: "accounts",
@@ -928,70 +932,72 @@ export default plugin.defineWindow((ctx) => {
                 }),
               ),
             ]),
-            state.singleChat !== false
-              ? ui.text(T("settings.handoffHiddenHint"), { color: "text-weak", size: 12 })
-              : ui.settingsList({ title: T("settings.handoffSection") }, [
-                  ui.settingsRow(
-                    {
-                      id: "handoff-budget",
-                      title: T("settings.handoffBudgetTitle"),
-                      description: T("settings.handoffBudgetDesc"),
-                    },
-                    ui.select({
-                      value: String(state.handoffBudgetChars || 24000),
-                      options: budgetOptions,
-                      onChange: (e: any) => {
-                        const v = Number(e?.value ?? 0)
-                        if (!v) return
-                        void applySettingsPatch(
-                          { handoffBudgetChars: v },
-                          T("toast.budgetSaved"),
-                          T("settings.budgetOption", { chars: N(v), tokens: `${(v / 3.2 / 1000).toFixed(1)}k` }),
-                        )
+            ...(state.singleChat === false
+              ? [
+                  ui.settingsList({ title: T("settings.handoffSection") }, [
+                    ui.settingsRow(
+                      {
+                        id: "handoff-budget",
+                        title: T("settings.handoffBudgetTitle"),
+                        description: T("settings.handoffBudgetDesc"),
                       },
-                    }),
-                  ),
-                  ui.settingsRow(
-                    {
-                      id: "handoff-git",
-                      title: T("settings.handoffGitTitle"),
-                      description: T("settings.handoffGitDesc"),
-                    },
-                    ui.checkbox({
-                      text: T("common.enabled"),
-                      checked: state.includeGitStatus !== false,
-                      onChange: (e: any) => {
-                        void applySettingsPatch(
-                          { includeGitStatus: !!e.checked },
-                          e?.checked ? T("settings.gitOn") : T("settings.gitOff"),
-                        )
+                      ui.select({
+                        value: String(state.handoffBudgetChars || 24000),
+                        options: budgetOptions,
+                        onChange: (e: any) => {
+                          const v = Number(e?.value ?? 0)
+                          if (!v) return
+                          void applySettingsPatch(
+                            { handoffBudgetChars: v },
+                            T("toast.budgetSaved"),
+                            T("settings.budgetOption", { chars: N(v), tokens: `${(v / 3.2 / 1000).toFixed(1)}k` }),
+                          )
+                        },
+                      }),
+                    ),
+                    ui.settingsRow(
+                      {
+                        id: "handoff-git",
+                        title: T("settings.handoffGitTitle"),
+                        description: T("settings.handoffGitDesc"),
                       },
-                    }),
-                  ),
-                ]),
-            ui.settingsList({ title: T("settings.briefSection") }, [
-              ui.settingsRow(
-                { id: "brief-info", title: T("settings.briefInfoTitle"), description: briefDesc },
-                ui.row({ gap: 8, wrap: true }, [
-                  ui.button({
-                    text: T("pill.showBrief"),
-                    variant: "neutral",
-                    size: "small",
-                    onPress: () => {
-                      void showBrief()
-                    },
-                  }),
-                  ui.button({
-                    text: T("pill.copyBrief"),
-                    variant: "ghost",
-                    size: "small",
-                    onPress: () => {
-                      void copyBrief()
-                    },
-                  }),
-                ]),
-              ),
-            ]),
+                      ui.checkbox({
+                        text: T("common.enabled"),
+                        checked: state.includeGitStatus !== false,
+                        onChange: (e: any) => {
+                          void applySettingsPatch(
+                            { includeGitStatus: !!e.checked },
+                            e?.checked ? T("settings.gitOn") : T("settings.gitOff"),
+                          )
+                        },
+                      }),
+                    ),
+                  ]),
+                  ui.settingsList({ title: T("settings.briefSection") }, [
+                    ui.settingsRow(
+                      { id: "brief-info", title: T("settings.briefInfoTitle"), description: briefDesc },
+                      ui.row({ gap: 8, wrap: true }, [
+                        ui.button({
+                          text: T("pill.showBrief"),
+                          variant: "neutral",
+                          size: "small",
+                          onPress: () => {
+                            void showBrief()
+                          },
+                        }),
+                        ui.button({
+                          text: T("pill.copyBrief"),
+                          variant: "ghost",
+                          size: "small",
+                          onPress: () => {
+                            void copyBrief()
+                          },
+                        }),
+                      ]),
+                    ),
+                  ]),
+                ]
+              : [ui.text(T("settings.handoffHiddenHint"), { color: "text-weak", size: 12 })]),
             ui.text(T("settings.help"), { color: "text-weak", size: 12 }),
             ui.text(T("settings.disableHint"), { color: "text-weak", size: 12 }),
             state.confirmDisable
@@ -1030,27 +1036,6 @@ export default plugin.defineWindow((ctx) => {
     })
   } catch (e) {
     console.error("opencode-free-limit: AddSettingsPage failed", e)
-  }
-
-  // ---- Settings > Plugins checkbox ----
-  try {
-    ctx.AddSetting({
-      id: "auto-reset",
-      title: T("setting.autoResetTitle"),
-      description: T("setting.autoResetDesc"),
-      render: (view: any) =>
-        view.Memo("auto-reset", auto.Version(), () =>
-          ui.checkbox({
-            text: T("common.enabled"),
-            checked: auto.Get(),
-            onChange: (e: any) => {
-              void applyAutoReset(!!e.checked)
-            },
-          }),
-        ),
-    })
-  } catch (e) {
-    console.error("opencode-free-limit: AddSetting failed", e)
   }
 
   // ---- slash commands ----
@@ -1100,16 +1085,6 @@ export default plugin.defineWindow((ctx) => {
     slash: { name: "rotate-account" },
     run: async () => {
       await runRotate()
-    },
-  })
-
-  ctx.AddCommand({
-    id: "brief",
-    title: T("cmd.brief.title"),
-    description: T("cmd.brief.desc"),
-    slash: { name: "brief" },
-    run: async () => {
-      await showBrief()
     },
   })
 

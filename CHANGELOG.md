@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.4.1 — 2026-12-31
+
+- **No duplicate auto-reset row in Settings → Plugins.** Removed the `ctx.AddSetting` registration, so **Settings → Extensions → Plugins** no longer shows a separate "OpenCode free-limit auto-reset" row. The toggle stays in the plugin's own **Settings → OpenCode Free**, in the composer pill menu and in `/auto-reset on|off`.
+- **Brief UI removed from the default single-chat flow.** The **Latest brief** ("Последний конспект") section and the *Показать конспект* / *Скопировать конспект* pill actions are hidden while **Continue in this chat** is on (default); together with the fallback handoff settings they appear only when single-chat continuation is turned off. Removed the GUI `/brief` command and the TUI `/brief` command; `/limit-status` shows brief stats only in fallback mode.
+- **Fallback preserved.** Brief generation, `last-handoff.md` and the server RPC `brief` remain, because the plugin still opens a new chat with a brief automatically when `singleChat: false` or after the same-chat retries are exhausted.
+
 ## 2.4.0 — 2026-12-31
 
 - **Proxy environment variables are no longer stripped.** Previous versions deleted `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` from the OpenCode process on load, which broke other providers that need a local proxy (e.g. `refuseless`). The plugin now only appends `127.0.0.1,localhost,::1` to `NO_PROXY` and leaves proxy settings and other providers untouched.
