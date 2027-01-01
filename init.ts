@@ -101,6 +101,8 @@ export default plugin.defineWindow((ctx) => {
     busy: false,
     rotating: false,
     adding: false,
+    removing: "",
+    removeTarget: null as any,
     confirmDisable: false,
     handoffBudgetChars: 24000,
     includeGitStatus: true,
@@ -426,6 +428,46 @@ export default plugin.defineWindow((ctx) => {
       Toast.Show({ title: T("usage.title"), description: text, persistent: true })
     } catch (e) {
       errorToast(T("usage.title"), String(e))
+    }
+  }
+
+  const openRemoveDialog = (account: any) => {
+    state.removeTarget = account
+    refreshUi()
+    try {
+      Dialog.Open("remove-account")
+    } catch (e) {
+      errorToast(T("remove.title"), e)
+    }
+  }
+
+  const removeAccount = async (account: any) => {
+    const id = String(account?.id ?? "")
+    if (!id || state.removing) return
+    state.removing = id
+    refreshUi()
+    try {
+      const res = await Server.RpcAsync(RPC, "removeAccount", { credentialID: id })
+      if (!res.ok) {
+        errorToast(T("remove.failed"), res.error)
+        return
+      }
+      const data = unwrap(res)
+      if (data?.ok === false) {
+        errorToast(T("remove.failed"), data?.error)
+        return
+      }
+      state.removeTarget = null
+      try {
+        Dialog.Close()
+      } catch {}
+      await refreshStatus(false)
+      Toast.Info(T("remove.doneTitle"), T("remove.doneDesc", { account: account.label || id }))
+    } catch (e) {
+      errorToast(T("remove.failed"), e)
+    } finally {
+      state.removing = ""
+      refreshUi()
     }
   }
 
@@ -837,6 +879,49 @@ export default plugin.defineWindow((ctx) => {
     console.error("opencode-free-limit: AddDialog(notice) failed", e)
   }
 
+  // ---- modal dialog: remove an account (credential only, the OpenCode account stays) ----
+  try {
+    ctx.AddDialog({
+      id: "remove-account",
+      title: T("remove.title"),
+      size: "normal",
+      render: (view: any) =>
+        view.Memo("remove-account", changed.Version(), () => {
+          const a = state.removeTarget
+          if (!a) return null
+          return ui.col({ gap: 12 }, [
+            ui.text(T("remove.body", { account: a.label || a.id }), { size: 13 }),
+            ui.row({ gap: 8, wrap: true }, [
+              ui.button({
+                key: "remove-account-confirm",
+                text: state.removing ? T("remove.removing") : T("remove.confirm"),
+                variant: "primary",
+                disabled: !!state.removing,
+                onPress: () => {
+                  void removeAccount(a)
+                },
+              }),
+              ui.button({
+                key: "remove-account-cancel",
+                text: T("common.cancel"),
+                variant: "ghost",
+                disabled: !!state.removing,
+                onPress: () => {
+                  state.removeTarget = null
+                  try {
+                    Dialog.Close()
+                  } catch {}
+                  refreshUi()
+                },
+              }),
+            ]),
+          ])
+        }),
+    })
+  } catch (e) {
+    console.error("opencode-free-limit: AddDialog(remove-account) failed", e)
+  }
+
   // ---- composer pill (context indicator + actions) ----
   try {
     pill = ctx.AddComposerPill({
@@ -965,36 +1050,61 @@ export default plugin.defineWindow((ctx) => {
       render: (view: any) =>
         view.Memo("page", changed.Version(), () => {
           const accounts: any[] = state.accounts ?? []
-          const accountRows = accounts.length
-            ? accounts.map((a) => {
-                const cooling = !!a.cooling
-                let desc = T("accounts.readyDesc")
-                let badge = T("accounts.badgeReady")
-                if (a.active) {
-                  desc = T("accounts.activeDesc")
-                  badge = T("accounts.badgeActive")
-                }
-                if (cooling) {
-                  const left = N(Number(a.cooldownLeftMin) || 0)
-                  const when = D(Number(a.cooldownUntil) || Date.now(), "time")
-                  desc = T("accounts.coolingDesc", { time: when, minutes: left })
-                  const srcLabel = cooldownSourceLabel(a.cooldownSource)
-                  if (srcLabel) desc += ` · ${srcLabel}`
-                  if (a.active) badge = T("accounts.badgeCooling")
-                  else badge = `⏳ ${D(Number(a.cooldownUntil) || Date.now(), "time")}`
-                }
-                return ui.settingsRow(
-                  { id: "acc-" + a.id, title: a.label || a.id, description: desc },
-                  ui.text(badge, { color: "text-weak", noWrap: true }),
-                )
-              })
-            : [
-                ui.settingsRow({
-                  id: "acc-none",
-                  title: state.loaded ? T("accounts.none") : "…",
-                  description: T("settings.refresh"),
-                }),
-              ]
+          const accountRows = [
+            ...(accounts.length
+              ? accounts.map((a) => {
+                  const cooling = !!a.cooling
+                  let desc = T("accounts.readyDesc")
+                  let badge = T("accounts.badgeReady")
+                  if (a.active) {
+                    desc = T("accounts.activeDesc")
+                    badge = T("accounts.badgeActive")
+                  }
+                  if (cooling) {
+                    const left = N(Number(a.cooldownLeftMin) || 0)
+                    const when = D(Number(a.cooldownUntil) || Date.now(), "time")
+                    desc = T("accounts.coolingDesc", { time: when, minutes: left })
+                    const srcLabel = cooldownSourceLabel(a.cooldownSource)
+                    if (srcLabel) desc += ` · ${srcLabel}`
+                    if (a.active) badge = T("accounts.badgeCooling")
+                    else badge = `⏳ ${D(Number(a.cooldownUntil) || Date.now(), "time")}`
+                  }
+                  return ui.settingsRow(
+                    { id: "acc-" + a.id, title: a.label || a.id, description: desc },
+                    ui.row({ gap: 6, align: "center", wrap: true }, [
+                      ui.text(badge, { color: "text-weak", noWrap: true }),
+                      ui.button({
+                        key: "acc-remove-" + a.id,
+                        text: state.removing === a.id ? T("remove.removing") : T("settings.removeButton"),
+                        variant: "ghost",
+                        size: "small",
+                        disabled: !!state.removing,
+                        onPress: () => openRemoveDialog(a),
+                      }),
+                    ]),
+                  )
+                })
+              : [
+                  ui.settingsRow({
+                    id: "acc-none",
+                    title: state.loaded ? T("accounts.none") : "…",
+                    description: T("settings.refresh"),
+                  }),
+                ]),
+            ui.settingsRow(
+              { id: "acc-add", title: T("settings.addButton"), description: T("settings.addAccountDesc") },
+              ui.button({
+                key: "acc-add-button",
+                text: state.adding ? T("settings.adding") : T("settings.addButton"),
+                variant: "neutral",
+                size: "small",
+                disabled: state.adding,
+                onPress: () => {
+                  void addAccountFlow()
+                },
+              }),
+            ),
+          ]
 
           const briefDesc = state.briefExists
             ? T("settings.briefInfoDesc", {
@@ -1114,6 +1224,7 @@ export default plugin.defineWindow((ctx) => {
                   description: T("settings.languageDesc"),
                 },
                 ui.select({
+                  key: "settings-language",
                   value: String(state.language || "auto"),
                   options: [
                     { value: "auto", label: T("language.auto") },
@@ -1156,6 +1267,7 @@ export default plugin.defineWindow((ctx) => {
                   description: T("settings.cooldownModeDesc"),
                 },
                 ui.select({
+                  key: "settings-cooldown-mode",
                   value: String(state.cooldownMode || "smart"),
                   options: COOLDOWN_MODE_OPTIONS.map((m) => ({ value: m, label: cooldownModeLabel(m) })),
                   onChange: (e: any) => {
@@ -1176,6 +1288,7 @@ export default plugin.defineWindow((ctx) => {
                   description: T("settings.cooldownDesc"),
                 },
                 ui.select({
+                  key: "settings-cooldown-minutes",
                   value: String(state.cooldownMinutes ?? 480),
                   options: COOLDOWN_OPTIONS.map((v) => ({ value: String(v), label: cooldownLabel(v) })),
                   onChange: (e: any) => {
@@ -1215,6 +1328,7 @@ export default plugin.defineWindow((ctx) => {
                         description: T("settings.handoffBudgetDesc"),
                       },
                       ui.select({
+                        key: "settings-handoff-budget",
                         value: String(state.handoffBudgetChars || 24000),
                         options: budgetOptions,
                         onChange: (e: any) => {

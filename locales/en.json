@@ -185,5 +185,15 @@
   "cmd.usage.title": "OpenCode: free-model usage",
   "cmd.usage.desc": "Show messages and tokens spent per account",
   "usage.title": "OpenCode Free usage",
-  "usage.empty": "No usage data yet"
+  "usage.empty": "No usage data yet",
+  "common.cancel": "Cancel",
+  "settings.removeButton": "Remove",
+  "settings.addAccountDesc": "Sign in to another OpenCode account with a device code",
+  "remove.title": "Remove account?",
+  "remove.body": "Remove {{account}} from OpenCode? The OpenCode account stays; only the sign-in on this computer is deleted.",
+  "remove.confirm": "Remove",
+  "remove.removing": "Removing…",
+  "remove.failed": "Couldn't remove the account",
+  "remove.doneTitle": "Account removed",
+  "remove.doneDesc": "{{account}} is no longer used for rotation"
 }

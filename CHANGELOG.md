@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.9.0 - 2027-01-01
+
+- **Account management in Settings.** The accounts section now has an **Add account** row (same device-code flow as the button above) and a **Remove** button on every account row. Remove asks for confirmation, deletes **all duplicate OAuth logins of that account** (not just the one row), activates another account first when the removed one is active, and clears its cooldown, affinity overrides and stale `skipCredentials` ids. New RPC `removeAccount`; GUI dialog `remove-account`.
+- **Fixed the cooldown dropdowns opening at the top.** `ui.select` was created without a `key`; OpenCode Desktop anchors the select popover by that key, so without it the menu opened at the top edge. Added keys `settings-language`, `settings-cooldown-mode`, `settings-cooldown-minutes`, `settings-handoff-budget`.
+- **Localized** the new remove/add texts in EN/RU/DE/ES/ZH (`common.cancel`, `settings.removeButton`, `settings.addAccountDesc`, `remove.*`); catalogs now 197 keys.
+- **Version:** package/plugin manifest 2.9.0.
+
 ## 2.8.0 - 2027-01-01
 
 - **Free quota is daily and resets at 00:00 UTC.** The plain `FreeUsageLimitError` means "today's free messages are used up"; OpenCode Console meters use "midnight UTC". A first free-limit cooldown now ends at the next 00:00 UTC instead of an 8 h estimate. This fixes the 01.01.2027 incident where accounts limited at 03:11-05:36 UTC still returned 429 at 17:00 UTC (11.4-13.8 h later), the UI showed "no limits", and a compaction request rotated through four still-limited accounts.

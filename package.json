@@ -1,7 +1,7 @@
 {
   "name": "opencode-free-limit",
-  "version": "2.8.0",
-  "description": "OpenCode Desktop plugin: continue in the same chat on a free-model limit (account rotation + fresh session affinity), daily-UTC free-quota cooldown with non-sliding backoff, all-cooling dialog with add-account, fallback handoff brief, context indicator, multilingual UI (EN/RU/DE/ES/ZH) and TUI commands. Per-account usage report (/usage: messages, tokens, limits).",
+  "version": "2.9.0",
+  "description": "OpenCode Desktop plugin: continue in the same chat on a free-model limit (account rotation + fresh session affinity), daily-UTC free-quota cooldown with non-sliding backoff, all-cooling dialog with add-account, fallback handoff brief, context indicator, multilingual UI (EN/RU/DE/ES/ZH) and TUI commands. Account add/remove in Settings, per-account usage report (/usage: messages, tokens, limits).",
   "type": "module",
   "license": "MIT",
   "author": "fedorka812",

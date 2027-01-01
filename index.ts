@@ -1930,13 +1930,25 @@ const FreeLimitRpc = Rpc.define({
         required: ["ok", "account", "switched", "affinity"],
       },
     },
+    removeAccount: {
+      input: {
+        type: "object",
+        properties: { credentialID: { type: "string" } },
+        required: ["credentialID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: { ok: { type: "boolean" }, error: { type: "string" } },
+        required: ["ok"],
+      },
+    },
     brief: {
       input: {
         type: "object",
         properties: { sessionID: { type: "string" } },
         additionalProperties: false,
-      },
-      output: {
+      },      output: {
         type: "object",
         properties: {
           exists: { type: "boolean" },
@@ -2227,6 +2239,70 @@ export default Plugin.define({
           }
           log("rotate rpc", { sessionID: sid, rotated, affinity })
           return { ok: true, account: rotated.label ?? "", switched: rotated.switched, affinity }
+        },
+        removeAccount: async (input: any) => {
+          const id = String(input?.credentialID ?? "")
+          if (!id) return { ok: false, error: "credentialID required" }
+          try {
+            const creds = await listCreds()
+            const target = creds.find((c) => c.id === id)
+            if (!target) return { ok: false, error: "account not found" }
+            if (target.integrationID !== "opencode" || target.value?.type !== "oauth") {
+              return { ok: false, error: "not an OpenCode OAuth account" }
+            }
+            const label = accountLabel(target)
+            const key = accountKey(target)
+            const open = creds.filter((c) => c.integrationID === "opencode")
+            // Delete every duplicate login of the same account, not only the row shown in Settings.
+            const doomed = open.filter(
+              (c) => c.value?.type === "oauth" && (accountKey(c) === key || accountLabel(c) === label),
+            )
+            const active = open.find((c) => c.active)
+            if (active && doomed.some((c) => c.id === active.id)) {
+              const next = accountList(
+                open.filter((c) => !doomed.some((d) => d.id === c.id)),
+                readSettings(),
+              ).find((c) => !cooldownInfo(accountLabel(c)).cooling)
+              const fallback = accountList(open.filter((c) => !doomed.some((d) => d.id === c.id)), readSettings())[0]
+              const activate = next ?? fallback
+              if (activate) {
+                await ctx.credential.activate({ credentialID: activate.id })
+                log("removeAccount: activated another account before delete", accountLabel(activate), activate.id)
+              }
+            }
+            let deleted = 0
+            for (const c of doomed) {
+              const r = await serverJson("DELETE", `/api/credential/${encodeURIComponent(c.id)}`)
+              if (r.ok) deleted++
+              else log("removeAccount: delete failed", c.id, r.status)
+            }
+            if (deleted === 0) return { ok: false, error: "delete failed" }
+            clearAccountCooldown(label)
+            const st = readState()
+            if (st.affinity) {
+              const affinity = { ...st.affinity }
+              let dirty = false
+              for (const [k, v] of Object.entries(affinity)) {
+                if (v && v.account === label) {
+                  delete affinity[k]
+                  dirty = true
+                }
+              }
+              if (dirty) writeState({ ...st, affinity })
+            }
+            // Drop deleted credentials from skipCredentials so settings.json does not keep dead ids.
+            const settings = readSettings()
+            if (Array.isArray(settings.skipCredentials) && settings.skipCredentials.length > 0) {
+              const ids = new Set(doomed.map((c) => c.id))
+              const nextSkip = settings.skipCredentials.filter((x) => !ids.has(x))
+              if (nextSkip.length !== settings.skipCredentials.length) writeSettingsPatch({ skipCredentials: nextSkip })
+            }
+            log("account removed", { label, credentialIDs: doomed.map((c) => c.id), deleted })
+            return { ok: true }
+          } catch (e) {
+            log("removeAccount failed", String(e))
+            return { ok: false, error: String(e) }
+          }
         },
         brief: async (input: any) => await readBrief(String(input?.sessionID ?? "") || undefined),
         context: async (input: any) => await contextInfo(String(input?.sessionID ?? "") || undefined),

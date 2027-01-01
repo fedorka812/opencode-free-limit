@@ -185,5 +185,15 @@
   "cmd.usage.title": "OpenCode: расход бесплатных моделей",
   "cmd.usage.desc": "Показать сообщения и токены по каждому аккаунту",
   "usage.title": "Расход OpenCode Free",
-  "usage.empty": "Пока нет данных о расходе"
+  "usage.empty": "Пока нет данных о расходе",
+  "common.cancel": "Отмена",
+  "settings.removeButton": "Удалить",
+  "settings.addAccountDesc": "Войти в ещё один аккаунт OpenCode по device-code",
+  "remove.title": "Удалить аккаунт?",
+  "remove.body": "Удалить {{account}} из OpenCode? Сам аккаунт OpenCode останется, удалится только вход на этом компьютере.",
+  "remove.confirm": "Удалить",
+  "remove.removing": "Удаление…",
+  "remove.failed": "Не удалось удалить аккаунт",
+  "remove.doneTitle": "Аккаунт удалён",
+  "remove.doneDesc": "{{account}} больше не участвует в ротации"
 }

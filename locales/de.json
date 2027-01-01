@@ -185,5 +185,15 @@
   "cmd.usage.title": "OpenCode: Nutzung der kostenlosen Modelle",
   "cmd.usage.desc": "Nachrichten und Tokens pro Konto anzeigen",
   "usage.title": "OpenCode Free Nutzung",
-  "usage.empty": "Noch keine Nutzungsdaten"
+  "usage.empty": "Noch keine Nutzungsdaten",
+  "common.cancel": "Abbrechen",
+  "settings.removeButton": "Entfernen",
+  "settings.addAccountDesc": "Mit einem weiteren OpenCode-Konto per Gerätecode anmelden",
+  "remove.title": "Konto entfernen?",
+  "remove.body": "{{account}} aus OpenCode entfernen? Das OpenCode-Konto bleibt bestehen, nur die Anmeldung auf diesem Computer wird gelöscht.",
+  "remove.confirm": "Entfernen",
+  "remove.removing": "Wird entfernt…",
+  "remove.failed": "Konto konnte nicht entfernt werden",
+  "remove.doneTitle": "Konto entfernt",
+  "remove.doneDesc": "{{account}} wird nicht mehr für die Rotation verwendet"
 }

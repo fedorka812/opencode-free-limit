@@ -215,7 +215,17 @@ export const CATALOGS: Record<string, Catalog> =
     "cmd.usage.title": "OpenCode: free-model usage",
     "cmd.usage.desc": "Show messages and tokens spent per account",
     "usage.title": "OpenCode Free usage",
-    "usage.empty": "No usage data yet"
+    "usage.empty": "No usage data yet",
+    "common.cancel": "Cancel",
+    "settings.removeButton": "Remove",
+    "settings.addAccountDesc": "Sign in to another OpenCode account with a device code",
+    "remove.title": "Remove account?",
+    "remove.body": "Remove {{account}} from OpenCode? The OpenCode account stays; only the sign-in on this computer is deleted.",
+    "remove.confirm": "Remove",
+    "remove.removing": "Removing…",
+    "remove.failed": "Couldn't remove the account",
+    "remove.doneTitle": "Account removed",
+    "remove.doneDesc": "{{account}} is no longer used for rotation"
   },
   "ru": {
     "pill.label": "OpenCode Free",
@@ -404,7 +414,17 @@ export const CATALOGS: Record<string, Catalog> =
     "cmd.usage.title": "OpenCode: расход бесплатных моделей",
     "cmd.usage.desc": "Показать сообщения и токены по каждому аккаунту",
     "usage.title": "Расход OpenCode Free",
-    "usage.empty": "Пока нет данных о расходе"
+    "usage.empty": "Пока нет данных о расходе",
+    "common.cancel": "Отмена",
+    "settings.removeButton": "Удалить",
+    "settings.addAccountDesc": "Войти в ещё один аккаунт OpenCode по device-code",
+    "remove.title": "Удалить аккаунт?",
+    "remove.body": "Удалить {{account}} из OpenCode? Сам аккаунт OpenCode останется, удалится только вход на этом компьютере.",
+    "remove.confirm": "Удалить",
+    "remove.removing": "Удаление…",
+    "remove.failed": "Не удалось удалить аккаунт",
+    "remove.doneTitle": "Аккаунт удалён",
+    "remove.doneDesc": "{{account}} больше не участвует в ротации"
   },
   "de": {
     "pill.label": "OpenCode Free",
@@ -593,7 +613,17 @@ export const CATALOGS: Record<string, Catalog> =
     "cmd.usage.title": "OpenCode: Nutzung der kostenlosen Modelle",
     "cmd.usage.desc": "Nachrichten und Tokens pro Konto anzeigen",
     "usage.title": "OpenCode Free Nutzung",
-    "usage.empty": "Noch keine Nutzungsdaten"
+    "usage.empty": "Noch keine Nutzungsdaten",
+    "common.cancel": "Abbrechen",
+    "settings.removeButton": "Entfernen",
+    "settings.addAccountDesc": "Mit einem weiteren OpenCode-Konto per Gerätecode anmelden",
+    "remove.title": "Konto entfernen?",
+    "remove.body": "{{account}} aus OpenCode entfernen? Das OpenCode-Konto bleibt bestehen, nur die Anmeldung auf diesem Computer wird gelöscht.",
+    "remove.confirm": "Entfernen",
+    "remove.removing": "Wird entfernt…",
+    "remove.failed": "Konto konnte nicht entfernt werden",
+    "remove.doneTitle": "Konto entfernt",
+    "remove.doneDesc": "{{account}} wird nicht mehr für die Rotation verwendet"
   },
   "es": {
     "pill.label": "OpenCode Free",
@@ -782,7 +812,17 @@ export const CATALOGS: Record<string, Catalog> =
     "cmd.usage.title": "OpenCode: uso de modelos gratuitos",
     "cmd.usage.desc": "Mostrar mensajes y tokens por cuenta",
     "usage.title": "Uso de OpenCode Free",
-    "usage.empty": "Aún no hay datos de uso"
+    "usage.empty": "Aún no hay datos de uso",
+    "common.cancel": "Cancelar",
+    "settings.removeButton": "Eliminar",
+    "settings.addAccountDesc": "Iniciar sesión en otra cuenta de OpenCode con un código de dispositivo",
+    "remove.title": "¿Eliminar cuenta?",
+    "remove.body": "¿Eliminar {{account}} de OpenCode? La cuenta de OpenCode se conserva; solo se borra el inicio de sesión en este equipo.",
+    "remove.confirm": "Eliminar",
+    "remove.removing": "Eliminando…",
+    "remove.failed": "No se pudo eliminar la cuenta",
+    "remove.doneTitle": "Cuenta eliminada",
+    "remove.doneDesc": "{{account}} ya no se usa para la rotación"
   },
   "zh": {
     "pill.label": "OpenCode Free",
@@ -971,6 +1011,16 @@ export const CATALOGS: Record<string, Catalog> =
     "cmd.usage.title": "OpenCode：免费模型用量",
     "cmd.usage.desc": "查看每个账号的消息数和 Token 消耗",
     "usage.title": "OpenCode Free 用量",
-    "usage.empty": "暂无用量数据"
+    "usage.empty": "暂无用量数据",
+    "common.cancel": "取消",
+    "settings.removeButton": "删除",
+    "settings.addAccountDesc": "使用设备码登录另一个 OpenCode 账号",
+    "remove.title": "删除账号？",
+    "remove.body": "从 OpenCode 中删除 {{account}}？OpenCode 账号本身会保留，只删除本机上的登录。",
+    "remove.confirm": "删除",
+    "remove.removing": "正在删除…",
+    "remove.failed": "无法删除账号",
+    "remove.doneTitle": "账号已删除",
+    "remove.doneDesc": "{{account}} 不再用于轮换"
   }
 }

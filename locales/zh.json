@@ -185,5 +185,15 @@
   "cmd.usage.title": "OpenCode：免费模型用量",
   "cmd.usage.desc": "查看每个账号的消息数和 Token 消耗",
   "usage.title": "OpenCode Free 用量",
-  "usage.empty": "暂无用量数据"
+  "usage.empty": "暂无用量数据",
+  "common.cancel": "取消",
+  "settings.removeButton": "删除",
+  "settings.addAccountDesc": "使用设备码登录另一个 OpenCode 账号",
+  "remove.title": "删除账号？",
+  "remove.body": "从 OpenCode 中删除 {{account}}？OpenCode 账号本身会保留，只删除本机上的登录。",
+  "remove.confirm": "删除",
+  "remove.removing": "正在删除…",
+  "remove.failed": "无法删除账号",
+  "remove.doneTitle": "账号已删除",
+  "remove.doneDesc": "{{account}} 不再用于轮换"
 }
