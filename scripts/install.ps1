@@ -25,6 +25,7 @@ $files = @(
     'index.ts',
     'init.ts',
     'cooldown.ts',
+    'usage.ts',
     'i18n.ts',
     'tui.tsx',
     'plugin.toml',

@@ -32,6 +32,9 @@ export type CooldownEntry = {
   limitedAt: number
   until: number
   fails: number
+  /** Failed probes after a previous window expired (drives the 8 h -> 16 h -> 24 h backoff).
+   *  Unlike `fails`, parallel 429s inside one active window do not inflate it. */
+  probeFails?: number
   source?: CooldownSource
   hintUntil?: number
   hintSource?: "resetsAt" | "message"
@@ -71,22 +74,37 @@ export function normalizeCooldownMode(value: unknown): CooldownMode {
   return v === "learned" || v === "estimate" || v === "off" || v === "smart" ? (v as CooldownMode) : "smart"
 }
 
+/** Estimate backoff for accounts that keep failing after a cooldown expired: 8 h -> 16 h -> 24 h.
+ *  `probeFails` counts windows that ended in a new 429, not every parallel 429 inside one window. */
+function estimateBackoffMs(configuredMs: number, probeFails: number): number {
+  if (!(configuredMs > 0)) return 0
+  const factor = probeFails <= 0 ? 1 : probeFails === 1 ? 2 : 3
+  return Math.min(24 * HOUR, configuredMs * factor)
+}
+
 /**
  * Decide the cooldown for an account that just hit the free limit. Order (first trustworthy value wins):
  *  1. reset hint reported by the gateway: `resetsAt` field or "resets at …" message text;
  *  2. the account's daily reset time-of-day, learned from a clock-only message ("reset at 21:00");
  *  3. the account's learned recovery window (observed limit -> next success, see state.recovery);
- *  4. the configured `cooldownMinutes` estimate.
+ *  4. the configured `cooldownMinutes` estimate, escalating 8 h -> 16 h -> 24 h on repeated failures.
  * `retryAfterMs` is jittered by OpenCode Console on purpose and is never used as a reset time.
  * Modes: smart = 1-4; learned = 1,3,4 (ignore the message-text daily time); estimate = 4 only;
  * off = no cooldown.
+ *
+ * Repeated free-limit events for an account that is already cooling (parallel chats, in-flight
+ * requests) keep the original `limitedAt`/`until` and only bump `fails`. This used to slide the
+ * reset time forward on every repeated 429 (one account ended with `fails: 6` and a reset 3 minutes
+ * later than the first hit), which delayed real recoveries and hid the learned window.
  */
 export function computeCooldown(input: CooldownInputs): CooldownEntry {
   const now = input.now ?? Date.now()
   const mode = normalizeCooldownMode(input.mode)
   const prev = input.prev
   const fails = Math.max(0, Number(prev?.fails) || 0) + 1
-  const base: CooldownEntry = { limitedAt: now, until: 0, fails }
+  const probeFails = Math.max(0, Number(prev?.probeFails) || 0)
+  const nextProbeFails = prev ? probeFails + 1 : 0
+  const base: CooldownEntry = { limitedAt: now, until: 0, fails, probeFails: nextProbeFails }
   const configuredMs = Math.max(0, Math.min(1440, Math.round(Number(input.cooldownMinutes) || 0))) * MINUTE
   const hint = input.hint !== undefined ? input.hint : parseResetHint(input.error ?? null, now)
   const hintUntil = hint && hint.until > now ? hint.until : 0
@@ -96,6 +114,27 @@ export function computeCooldown(input: CooldownInputs): CooldownEntry {
   const gapPart = gapHours !== undefined ? { gapHours } : {}
 
   if (mode === "off") return base
+
+  // A repeated limit while the account is still cooling must not move the reset window. Trust a
+  // real reset hint if the new error carries one; otherwise preserve the previous estimate exactly.
+  const prevUntil = Math.max(0, Number(prev?.until) || 0)
+  if (prev && prevUntil > now) {
+    const until = hintUntil > 0 ? hintUntil : prevUntil
+    if (hintUntil > 0) {
+      return {
+        ...prev,
+        until,
+        fails,
+        source: hint?.source === "resetsAt" ? "hint-resetsAt" : "hint-message",
+        hintUntil,
+        hintSource: hint?.source,
+        ...(hint?.text ? { hintText: hint.text } : {}),
+        ...(dailyMin !== undefined ? { dailyMin } : {}),
+        ...gapPart,
+      }
+    }
+    return { ...prev, fails, ...gapPart }
+  }
 
   // 1) explicit hint from the gateway error / message
   if (mode !== "estimate" && hintUntil) {
@@ -111,9 +150,10 @@ export function computeCooldown(input: CooldownInputs): CooldownEntry {
     }
   }
 
-  // estimate mode: fixed configured estimate, nothing fancier
+  // estimate mode: fixed configured estimate with failure backoff
   if (mode === "estimate") {
-    return { ...base, until: configuredMs > 0 ? now + configuredMs : 0, source: "estimate", ...gapPart }
+    const ms = estimateBackoffMs(configuredMs, nextProbeFails)
+    return { ...base, until: ms > 0 ? now + ms : 0, source: "estimate", ...gapPart }
   }
 
   // 2) daily reset time-of-day learned from a clock-only message
@@ -128,8 +168,9 @@ export function computeCooldown(input: CooldownInputs): CooldownEntry {
     return { ...base, until: now + clampRecoveryMs(Number(learned)), source: "learned", ...gapPart }
   }
 
-  // 4) configured default estimate (0 = don't track)
-  return { ...base, until: configuredMs > 0 ? now + configuredMs : 0, source: "estimate", ...gapPart }
+  // 4) configured default estimate (0 = don't track), escalating on repeated failures
+  const ms = estimateBackoffMs(configuredMs, nextProbeFails)
+  return { ...base, until: ms > 0 ? now + ms : 0, source: "estimate", ...gapPart }
 }
 
 /** A hint is accepted only when it is in (now + 30 s, now + 48 h]. */

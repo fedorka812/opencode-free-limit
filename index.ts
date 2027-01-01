@@ -16,6 +16,7 @@ import {
   type ErrorLike,
   type ResetHint,
 } from "./cooldown.ts"
+import { collectUsage, formatUsage } from "./usage.ts"
 
 // OpenCode Free Unlimited — server half (same folder as init.ts / tui.tsx / plugin.toml).
 //
@@ -32,7 +33,7 @@ import {
 //                        the flow automatically (toggle in auto-reset.json / GUI).
 //   RPC opencode-free-limit — used by the GUI/TUI halves:
 //                        accounts, status, setAutoReset, reset, rotate, brief, context, addAccount,
-//                        waitAccount, disable, getSettings, setSettings.
+//                        waitAccount, disable, getSettings, setSettings, usage.
 //
 // Everything is local: plugin API + the local OpenCode service HTTP API (Basic auth from service.json).
 
@@ -172,11 +173,15 @@ function markAccountLimited(
     learnedWindowMs: st.recovery?.[label]?.windowMs,
     now,
   })
-  // Drop expired entries so the file does not grow forever (keep the label itself for learning).
+  // Drop long-expired entries so the file does not grow forever, but keep recently expired ones:
+  // their `probeFails`/`fails` history is what makes the 8 h -> 16 h -> 24 h backoff work after
+  // the first probe. Only entries expired for more than 7 days are removed.
+  const keepExpiredMs = 7 * 24 * 3600_000
   for (const key of Object.keys(cooldowns)) {
     const e = cooldowns[key]
     const expired = e && (e.until ? e.until <= now : true)
-    if (!e || (key !== label && expired && now - (Number(e.learnedAt) || 0) > 14 * 24 * 3600_000)) delete cooldowns[key]
+    const keepUntil = Math.max(Number(e?.until) || 0, Number(e?.learnedAt) || 0)
+    if (!e || (key !== label && expired && now - keepUntil > keepExpiredMs)) delete cooldowns[key]
   }
   cooldowns[label] = entry
   writeState({ ...st, cooldowns })
@@ -282,6 +287,7 @@ type Cred = {
     type?: string
     access?: string
     key?: string
+    expires?: number
     metadata?: { accountID?: string; email?: string; orgID?: string }
   }
 }
@@ -545,17 +551,26 @@ function accountLabel(c: Cred): string {
   return c.label || c.value?.metadata?.email || c.id
 }
 
+/** Freshness of a login: later access-token expiry means a later (re)login. Credentials without
+ *  `expires` keep freshness 0, so the old first-seen behaviour stays for unusual providers. */
+function credFreshness(c: Cred): number {
+  const expires = Number(c.value?.expires)
+  return Number.isFinite(expires) && expires > 0 ? expires : 0
+}
+
 function accountList(creds: Cred[], settings: PluginSettings): Cred[] {
   const skip = new Set(settings.skipCredentials ?? [])
   const order = settings.accountOrder ?? []
   const oauth = creds.filter(
     (c) => c.integrationID === "opencode" && c.value?.type === "oauth" && !!c.value?.access && !skip.has(c.id),
   )
-  // one credential per OpenCode account (same accountID = same account)
+  // One credential per OpenCode account (same accountID = same account). Duplicate logins are
+  // common after re-auth: keep the freshest one (latest access-token expiry), never the oldest.
   const byAccount = new Map<string, Cred>()
   for (const c of oauth) {
     const acc = accountKey(c)
-    if (!byAccount.has(acc)) byAccount.set(acc, c)
+    const current = byAccount.get(acc)
+    if (!current || credFreshness(c) >= credFreshness(current)) byAccount.set(acc, c)
   }
   return [...byAccount.values()].sort((a, b) => {
     const ia = order.indexOf(accountLabel(a))
@@ -2009,6 +2024,14 @@ const FreeLimitRpc = Rpc.define({
         required: ["handoffBudgetChars", "includeGitStatus", "maxAutoResetChain", "accountOrder", "skipCredentials", "singleChat", "cooldownMinutes"],
       },
     },
+    usage: {
+      input: emptyInput,
+      output: {
+        type: "object",
+        properties: { text: { type: "string" } },
+        required: ["text"],
+      },
+    },
     setSettings: {
       input: {
         type: "object",
@@ -2084,6 +2107,9 @@ export default Plugin.define({
     const addAttempts = new Map<string, { ids: Set<string>; prevActiveID: string }>()
     let rpcEvents: any = null
     let lastNotice: Notice | null = null
+    // Throttles: repeated 429s from parallel chats must not flood the log or re-publish the same notice.
+    const lastLimitLog = new Map<string, number>()
+    const lastAllCoolingNotice = new Map<string, number>()
 
     const buildNotice = (
       kind: NoticeKind,
@@ -2298,6 +2324,13 @@ export default Plugin.define({
           return { ok: true, path: target }
         },
         getSettings: async () => effectiveSettings(readSettings()),
+        usage: async () => {
+          const report = await collectUsage({ cooldowns: readState().cooldowns })
+          if (!report) {
+            return { text: "Не удалось прочитать базу OpenCode (opencode.db). Проверьте, что OpenCode Desktop запущен." }
+          }
+          return { text: formatUsage(report) }
+        },
         setSettings: async (input: any) => {
           const patch: Partial<PluginSettings> = {}
           if (typeof input?.handoffBudgetChars === "number" && Number.isFinite(input.handoffBudgetChars)) {
@@ -2380,6 +2413,7 @@ export default Plugin.define({
             if (!(status >= 200 && status < 400)) return
             const sid = String(event?.sessionID ?? "")
             if (sid) sameChatAttempts.delete(sid)
+            if (sid) lastAllCoolingNotice.delete(sid)
             lastNotice = null
             if (Date.now() - lastCooldownCheck > 5000) {
               lastCooldownCheck = Date.now()
@@ -2496,6 +2530,7 @@ export default Plugin.define({
             if (act?.label) {
               const nowMs = Date.now()
               const prevCooldown = readState().cooldowns?.[act.label]
+              const wasCooling = !!prevCooldown && (Number(prevCooldown.until) || 0) > nowMs
               // time since this account's previous limit, if it was previously limited
               const gapHours =
                 prevCooldown?.limitedAt && nowMs > prevCooldown.limitedAt
@@ -2508,16 +2543,28 @@ export default Plugin.define({
                 { error: err as ErrorLike, hint, gapHours },
                 nowMs,
               )
-              log("free-limit observed", {
-                sessionID: sid,
-                account: act.label,
-                attempt,
-                type,
-                cooldownSource: entry?.source ?? "",
-                until: entry?.until ? new Date(entry.until).toISOString() : "",
-                hint: hint ? describeHint(hint) : "",
-                gapHours: gapHours ?? null,
-              })
+              const lastLog = lastLimitLog.get(act.label) ?? 0
+              if (!wasCooling || nowMs - lastLog >= 5 * 60_000) {
+                lastLimitLog.set(act.label, nowMs)
+                log("free-limit observed", {
+                  sessionID: sid,
+                  account: act.label,
+                  attempt,
+                  type,
+                  cooldownSource: entry?.source ?? "",
+                  until: entry?.until ? new Date(entry.until).toISOString() : "",
+                  hint: hint ? describeHint(hint) : "",
+                  gapHours: gapHours ?? null,
+                  fails: entry?.fails ?? 0,
+                })
+              } else {
+                log("free-limit repeated on a cooling account", {
+                  sessionID: sid,
+                  account: act.label,
+                  fails: entry?.fails ?? 0,
+                  until: entry?.until ? new Date(entry.until).toISOString() : "",
+                })
+              }
             }
 
             if (!readAutoReset()) return
@@ -2539,15 +2586,20 @@ export default Plugin.define({
             if (accounts.length === 0 || ready === 0) {
               sameChatAttempts.delete(sid)
               event.decision = { retry: false }
-              const notice = buildNotice("all-cooling", sid, accounts)
-              await publishNotice(notice)
-              log("all accounts cooling, single-chat continuation paused", {
-                sessionID: sid,
-                total: notice.total,
-                cooling: notice.cooling,
-                nearest: notice.nearestLabel,
-                nearestUntil: notice.nearestUntil,
-              })
+              const nowNotice = Date.now()
+              const lastAllCooling = lastAllCoolingNotice.get(sid) ?? 0
+              if (nowNotice - lastAllCooling >= 2 * 60_000) {
+                lastAllCoolingNotice.set(sid, nowNotice)
+                const notice = buildNotice("all-cooling", sid, accounts)
+                await publishNotice(notice)
+                log("all accounts cooling, single-chat continuation paused", {
+                  sessionID: sid,
+                  total: notice.total,
+                  cooling: notice.cooling,
+                  nearest: notice.nearestLabel,
+                  nearestUntil: notice.nearestUntil,
+                })
+              }
               return
             }
             const accountCount = Math.max(1, accounts.length)

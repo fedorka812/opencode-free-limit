@@ -211,7 +211,11 @@ export const CATALOGS: Record<string, Catalog> =
     "settings.languageTitle": "Plugin language",
     "settings.languageDesc": "“Auto” follows the OpenCode interface language",
     "language.auto": "Auto (OpenCode)",
-    "toast.languageSaved": "Plugin language changed"
+    "toast.languageSaved": "Plugin language changed",
+    "cmd.usage.title": "OpenCode: free-model usage",
+    "cmd.usage.desc": "Show messages and tokens spent per account",
+    "usage.title": "OpenCode Free usage",
+    "usage.empty": "No usage data yet"
   },
   "ru": {
     "pill.label": "OpenCode Free",
@@ -396,7 +400,11 @@ export const CATALOGS: Record<string, Catalog> =
     "settings.languageTitle": "Язык плагина",
     "settings.languageDesc": "«Как в OpenCode» следует языку интерфейса OpenCode",
     "language.auto": "Как в OpenCode",
-    "toast.languageSaved": "Язык плагина изменён"
+    "toast.languageSaved": "Язык плагина изменён",
+    "cmd.usage.title": "OpenCode: расход бесплатных моделей",
+    "cmd.usage.desc": "Показать сообщения и токены по каждому аккаунту",
+    "usage.title": "Расход OpenCode Free",
+    "usage.empty": "Пока нет данных о расходе"
   },
   "de": {
     "pill.label": "OpenCode Free",
@@ -581,7 +589,11 @@ export const CATALOGS: Record<string, Catalog> =
     "settings.languageTitle": "Sprache des Plugins",
     "settings.languageDesc": "„Auto“ folgt der Oberflächensprache von OpenCode",
     "language.auto": "Automatisch (OpenCode)",
-    "toast.languageSaved": "Sprache des Plugins geändert"
+    "toast.languageSaved": "Sprache des Plugins geändert",
+    "cmd.usage.title": "OpenCode: Nutzung der kostenlosen Modelle",
+    "cmd.usage.desc": "Nachrichten und Tokens pro Konto anzeigen",
+    "usage.title": "OpenCode Free Nutzung",
+    "usage.empty": "Noch keine Nutzungsdaten"
   },
   "es": {
     "pill.label": "OpenCode Free",
@@ -766,7 +778,11 @@ export const CATALOGS: Record<string, Catalog> =
     "settings.languageTitle": "Idioma del plugin",
     "settings.languageDesc": "«Auto» sigue el idioma de la interfaz de OpenCode",
     "language.auto": "Automático (OpenCode)",
-    "toast.languageSaved": "Idioma del plugin cambiado"
+    "toast.languageSaved": "Idioma del plugin cambiado",
+    "cmd.usage.title": "OpenCode: uso de modelos gratuitos",
+    "cmd.usage.desc": "Mostrar mensajes y tokens por cuenta",
+    "usage.title": "Uso de OpenCode Free",
+    "usage.empty": "Aún no hay datos de uso"
   },
   "zh": {
     "pill.label": "OpenCode Free",
@@ -951,6 +967,10 @@ export const CATALOGS: Record<string, Catalog> =
     "settings.languageTitle": "插件语言",
     "settings.languageDesc": "“自动”跟随 OpenCode 界面语言",
     "language.auto": "自动（OpenCode）",
-    "toast.languageSaved": "插件语言已更改"
+    "toast.languageSaved": "插件语言已更改",
+    "cmd.usage.title": "OpenCode：免费模型用量",
+    "cmd.usage.desc": "查看每个账号的消息数和 Token 消耗",
+    "usage.title": "OpenCode Free 用量",
+    "usage.empty": "暂无用量数据"
   }
 }

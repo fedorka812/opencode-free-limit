@@ -7,6 +7,7 @@ import { Show, createMemo } from "solid-js"
 // Commands (palette + slash):
 //   /rotate-account      switch to the next account without a new chat
 //   /accounts            accounts, cooldowns and the active one
+//   /usage               messages and tokens spent per account
 //   /auto-reset [on|off] toggle automatic rotation on a free limit
 //   /limit-status        active account and context usage (plus brief stats in fallback mode)
 // (`/reset-limit [text]` is registered by the server half and works in the TUI too.)
@@ -174,6 +175,26 @@ export default Plugin.define({
               const title = `${t("OpenCode Free accounts", "Аккаунты OpenCode Free")} (${accounts.length})`
               const message = lines.length ? lines.join("\n") : t("No accounts found", "Аккаунты не найдены")
               await context.ui.dialog.alert({ title, message })
+            } catch (e) {
+              toast(context, String(e), "error")
+            }
+          },
+        },
+        {
+          id: "opencode-free-limit.usage",
+          title: t("OpenCode Free: usage", "OpenCode Free: расход"),
+          description: t(
+            "Show messages and tokens spent per account",
+            "Показать сообщения и токены по каждому аккаунту",
+          ),
+          group: "OpenCode Free",
+          slash: { name: "usage" },
+          run: async () => {
+            try {
+              const out = await rpc(context, "usage", {})
+              const message = String(out?.text ?? "")
+              if (!message) return toast(context, t("No usage data yet", "Пока нет данных о расходе"), "error")
+              await context.ui.dialog.alert({ title: t("OpenCode Free usage", "Расход OpenCode Free"), message })
             } catch (e) {
               toast(context, String(e), "error")
             }

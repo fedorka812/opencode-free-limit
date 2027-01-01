@@ -181,5 +181,9 @@
   "settings.languageTitle": "Sprache des Plugins",
   "settings.languageDesc": "„Auto“ folgt der Oberflächensprache von OpenCode",
   "language.auto": "Automatisch (OpenCode)",
-  "toast.languageSaved": "Sprache des Plugins geändert"
+  "toast.languageSaved": "Sprache des Plugins geändert",
+  "cmd.usage.title": "OpenCode: Nutzung der kostenlosen Modelle",
+  "cmd.usage.desc": "Nachrichten und Tokens pro Konto anzeigen",
+  "usage.title": "OpenCode Free Nutzung",
+  "usage.empty": "Noch keine Nutzungsdaten"
 }

@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.6.0-orange">
+  <img alt="version" src="https://img.shields.io/badge/version-2.7.0-orange">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="OpenCode Desktop" src="https://img.shields.io/badge/OpenCode-Desktop-6c5ce7">
   <img alt="plugin API" src="https://img.shields.io/badge/plugin%20API-1.22-blue">
@@ -96,6 +96,7 @@
 | Datei | Zweck |
 | --- | --- |
 | `index.ts` | Serverteil: `/reset-limit`, RPC-Methoden, Hooks, Cooldowns, Hinweise, Konto-Rotation, Duplikatprüfung. |
+| `usage.ts` | Read-only-Bericht pro Konto aus der lokalen OpenCode-DB: Nachrichten, Tokens, Cache, Limits, letzte Aktivitat, 24 h / 5 h. Fur RPC `usage` und `/usage`. |
 | `cooldown.ts` | Reine Cooldown-Logik (Reset-Zeit-Erkennung, Modi); Tests in `scripts/test-cooldown.ts`. |
 | `init.ts` | Desktop-GUI: Schaltfläche, Einstellungsseite, Dialoge, Sprachwahl, Toasts. |
 | `i18n.ts` | Gebündelte Sprachkataloge für die Sprachwahl (aus `locales/*.json` erzeugt). |

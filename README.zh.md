@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.6.0-orange">
+  <img alt="version" src="https://img.shields.io/badge/version-2.7.0-orange">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="OpenCode Desktop" src="https://img.shields.io/badge/OpenCode-Desktop-6c5ce7">
   <img alt="plugin API" src="https://img.shields.io/badge/plugin%20API-1.22-blue">
@@ -96,6 +96,7 @@
 | 文件 | 用途 |
 | --- | --- |
 | `index.ts` | 服务器部分：`/reset-limit`、RPC、钩子、冷却、提示、账户轮换、重复检查。 |
+| `usage.ts` | 从本地 OpenCode 数据库只读统计每个账号的消息、Token、缓存、限额、最近活动和 24 小时 / 5 小时用量。供 RPC `usage` 和 `/usage` 使用。 |
 | `cooldown.ts` | 纯冷却逻辑（重置时间解析、模式）；测试见 `scripts/test-cooldown.ts`。 |
 | `init.ts` | Desktop GUI：按钮、设置页、对话框、语言选择、toast。 |
 | `i18n.ts` | 语言选择使用的内置语言目录（由 `locales/*.json` 生成）。 |

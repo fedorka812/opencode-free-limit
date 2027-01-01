@@ -181,5 +181,9 @@
   "settings.languageTitle": "Plugin language",
   "settings.languageDesc": "“Auto” follows the OpenCode interface language",
   "language.auto": "Auto (OpenCode)",
-  "toast.languageSaved": "Plugin language changed"
+  "toast.languageSaved": "Plugin language changed",
+  "cmd.usage.title": "OpenCode: free-model usage",
+  "cmd.usage.desc": "Show messages and tokens spent per account",
+  "usage.title": "OpenCode Free usage",
+  "usage.empty": "No usage data yet"
 }

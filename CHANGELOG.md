@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.7.0 - 2027-01-01
+
+- **Cooldowns no longer slide on repeated 429s.** A free-limit event for an account that is already cooling now keeps the original `limitedAt`/`until` and only bumps `fails`. Before, every parallel chat or in-flight request pushed the reset another 8 hours forward (one account ended with `fails: 6` and a reset 3 minutes later than the first hit), which delayed real recoveries and prevented the learned window from being trusted. A real `resetsAt` / "resets at ..." hint still updates the window.
+- **Escalating fallback estimate.** When a cooldown expires and the account still returns 429, the next estimate backs off 8 h -> 16 h -> 24 h (`probeFails`, separate from the raw event count) instead of retrying the same 8 h window forever. A successful answer clears both counters.
+- **Newest duplicate credential wins.** When the same OpenCode account has several OAuth logins (re-auth creates duplicates), rotation now keeps the one with the latest access-token expiry instead of the oldest. Old duplicate logins could be stale/revoked and fail with 401 or an instant 429.
+- **Quieter logs and notices.** Repeated 429s from parallel chats are logged as `free-limit repeated on a cooling account` at most once per 5 minutes per account; the all-cooling notice is published at most once per 2 minutes per chat. This removes the 30-60 second notice/log spam seen with several parallel sessions.
+- **Per-account usage report (`/usage`).** New `usage` RPC and GUI/TUI slash command read the local OpenCode DB (read-only) and show messages, input/output/reasoning tokens, cache reads, free-limit count, last activity and current cooldown per account, plus 24 h / 5 h totals. New `usage.ts`; no network calls and no writes.
+- **Version:** package/plugin manifest 2.7.0.
+
 ## 2.6.0 — 2026-12-31
 
 - **In-plugin interface language selector.** New setting `language` (`auto`, `en`, `ru`, `de`, `es`, `zh`; default `auto`) and a **Plugin language** select in **Settings → OpenCode Free**. `auto` follows the OpenCode Desktop interface language; any fixed language switches the plugin texts immediately without restarting, with English fallback for missing keys. Numbers/dates keep the host's formatting.

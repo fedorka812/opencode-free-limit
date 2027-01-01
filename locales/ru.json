@@ -181,5 +181,9 @@
   "settings.languageTitle": "Язык плагина",
   "settings.languageDesc": "«Как в OpenCode» следует языку интерфейса OpenCode",
   "language.auto": "Как в OpenCode",
-  "toast.languageSaved": "Язык плагина изменён"
+  "toast.languageSaved": "Язык плагина изменён",
+  "cmd.usage.title": "OpenCode: расход бесплатных моделей",
+  "cmd.usage.desc": "Показать сообщения и токены по каждому аккаунту",
+  "usage.title": "Расход OpenCode Free",
+  "usage.empty": "Пока нет данных о расходе"
 }

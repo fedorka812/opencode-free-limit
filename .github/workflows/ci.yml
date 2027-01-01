@@ -66,7 +66,7 @@ jobs:
           for n in need:
               if n not in toml:
                   print("manifest missing:", n); sys.exit(1)
-          for f in ("index.ts", "init.ts", "cooldown.ts", "i18n.ts", "tui.tsx", "plugin.toml", "locales/en.json", "locales/ru.json", "locales/de.json", "locales/es.json", "locales/zh.json", "scripts/toggle.ps1", "scripts/test-cooldown.ts", "scripts/build-i18n.mjs"):
+          for f in ("index.ts", "init.ts", "cooldown.ts", "usage.ts", "i18n.ts", "tui.tsx", "plugin.toml", "locales/en.json", "locales/ru.json", "locales/de.json", "locales/es.json", "locales/zh.json", "scripts/toggle.ps1", "scripts/test-cooldown.ts", "scripts/build-i18n.mjs"):
               if not pathlib.Path(f).exists():
                   print("missing file:", f); sys.exit(1)
           print("manifest OK")
@@ -96,7 +96,7 @@ jobs:
         run: |
           bun -e '
             import { readFileSync } from "node:fs";
-            for (const [p, loader] of [["index.ts", "ts"], ["init.ts", "ts"], ["cooldown.ts", "ts"], ["i18n.ts", "ts"], ["tui.tsx", "tsx"], ["scripts/test-cooldown.ts", "ts"]]) {
+            for (const [p, loader] of [["index.ts", "ts"], ["init.ts", "ts"], ["cooldown.ts", "ts"], ["usage.ts", "ts"], ["i18n.ts", "ts"], ["tui.tsx", "tsx"], ["scripts/test-cooldown.ts", "ts"]]) {
               const t = new Bun.Transpiler({ loader });
               t.transformSync(readFileSync(p, "utf8"));
               console.log("TRANSPILE OK", p);

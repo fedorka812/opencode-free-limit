@@ -414,6 +414,20 @@ export default plugin.defineWindow((ctx) => {
     })
   }
 
+  const showUsage = async () => {
+    try {
+      const res = await Server.RpcAsync(RPC, "usage", {})
+      const text = String(unwrap(res)?.text ?? "")
+      if (!text) {
+        errorToast(T("usage.title"), T("usage.empty"))
+        return
+      }
+      Toast.Show({ title: T("usage.title"), description: text, persistent: true })
+    } catch (e) {
+      errorToast(T("usage.title"), String(e))
+    }
+  }
+
   const runReset = async (sessionID: string) => {
     if (!sessionID) {
       errorToast(T("toast.noChatTitle"), T("toast.noChatDesc"))
@@ -1304,6 +1318,16 @@ export default plugin.defineWindow((ctx) => {
     slash: { name: "accounts" },
     run: async () => {
       await showAccounts()
+    },
+  })
+
+  ctx.AddCommand({
+    id: "usage",
+    title: T("cmd.usage.title"),
+    description: T("cmd.usage.desc"),
+    slash: { name: "usage" },
+    run: async () => {
+      await showUsage()
     },
   })
 

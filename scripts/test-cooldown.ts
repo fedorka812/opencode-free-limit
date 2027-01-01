@@ -205,6 +205,29 @@ check("parseResetText plain", parseResetText("21:00", now) === at(31, 21))
   check("fails increments", c10.fails === 3, c10)
   check("gapHours kept", c10.gapHours === 9, c10)
 
+  // 7) repeated limits while still cooling do not slide the reset window forward
+  const c11 = computeCooldown({ ...base, error: errPlain as any })
+  const c11repeat = computeCooldown({ ...base, now: now + 5 * 60000, error: errPlain as any, prev: c11 })
+  check("repeat keeps until", c11repeat.until === c11.until, c11repeat)
+  check("repeat keeps limitedAt", c11repeat.limitedAt === c11.limitedAt, c11repeat)
+  check("repeat increments fails", c11repeat.fails === 2, c11repeat)
+  check("repeat does not inflate probeFails", c11repeat.probeFails === 0, c11repeat)
+  const c11hint = computeCooldown({
+    ...base,
+    now: now + 5 * 60000,
+    error: { type: "provider.free-limit", metadata: { resetsAt: new Date(at(31, 23)).toISOString() } } as any,
+    prev: c11,
+  })
+  check("repeat accepts a real resetsAt hint", c11hint.until === at(31, 23), c11hint)
+
+  // 8) after the estimated window expired, repeated failures back off: 8 h -> 16 h -> 24 h
+  const c12 = computeCooldown({ ...base, error: errPlain as any, prev: { limitedAt: now - 9 * H, until: now - H, fails: 1 } })
+  check("expired estimate backoff 16h", c12.until === now + 16 * H && c12.source === "estimate", c12)
+  const c12b = computeCooldown({ ...base, error: errPlain as any, prev: { limitedAt: now - 9 * H, until: now - H, fails: 2, probeFails: 1 } })
+  check("expired estimate backoff 24h", c12b.until === now + 24 * H && c12b.source === "estimate", c12b)
+  const c12c = computeCooldown({ ...base, error: errPlain as any, prev: { limitedAt: now - 9 * H, until: now - H, fails: 90, probeFails: 90 } })
+  check("backoff capped at 24h", c12c.until === now + 24 * H, c12c)
+
   // learnedWindowMs mapping
   check("learned 1h -> 2h", learnedWindowMs(1) === 2 * H)
   check("learned 3h -> 4h", learnedWindowMs(3) === 4 * H)

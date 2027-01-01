@@ -181,5 +181,9 @@
   "settings.languageTitle": "插件语言",
   "settings.languageDesc": "“自动”跟随 OpenCode 界面语言",
   "language.auto": "自动（OpenCode）",
-  "toast.languageSaved": "插件语言已更改"
+  "toast.languageSaved": "插件语言已更改",
+  "cmd.usage.title": "OpenCode：免费模型用量",
+  "cmd.usage.desc": "查看每个账号的消息数和 Token 消耗",
+  "usage.title": "OpenCode Free 用量",
+  "usage.empty": "暂无用量数据"
 }
