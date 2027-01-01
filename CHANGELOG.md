@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.8.0 - 2027-01-01
+
+- **Free quota is daily and resets at 00:00 UTC.** The plain `FreeUsageLimitError` means "today's free messages are used up"; OpenCode Console meters use "midnight UTC". A first free-limit cooldown now ends at the next 00:00 UTC instead of an 8 h estimate. This fixes the 01.01.2027 incident where accounts limited at 03:11-05:36 UTC still returned 429 at 17:00 UTC (11.4-13.8 h later), the UI showed "no limits", and a compaction request rotated through four still-limited accounts.
+- **Failed midnight probe -> rolling 24 h mark.** If an account is still 429 after the midnight probe, the next check is the original limit + 24 h (max of that and now + 10 min), then a one-day quarantine. This covers both a UTC-midnight reset and a rolling daily quota.
+- **The streak start is preserved.** A late 429 (e.g. 13.8 h after the limit) no longer replaces `limitedAt` with the current time. The backoff is anchored to the previous window end, so a late probe cannot push the reset to ~30 h after the real limit.
+- **No learned 18 h window from a daily gap.** A successful answer after a `daily-utc` cooldown clears it without feeding the 18 h bucket; the next limit still uses the daily UTC reset.
+- **GUI:** the cooldown source `daily-utc` is shown as the daily reset time.
+- **Observed:** at 20:00 MSK on 01.01.2027 all nine accounts were still 429; the new state waits for 00:00 UTC (03:00 MSK) and then falls back to the 24 h mark if needed.
+- **Version:** package/plugin manifest 2.8.0.
+
 ## 2.7.0 - 2027-01-01
 
 - **Cooldowns no longer slide on repeated 429s.** A free-limit event for an account that is already cooling now keeps the original `limitedAt`/`until` and only bumps `fails`. Before, every parallel chat or in-flight request pushed the reset another 8 hours forward (one account ended with `fails: 6` and a reset 3 minutes later than the first hit), which delayed real recoveries and prevented the learned window from being trusted. A real `resetsAt` / "resets at ..." hint still updates the window.

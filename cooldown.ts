@@ -26,7 +26,7 @@ const DAY = 24 * HOUR
 // ---- cooldown decision (pure; the server half calls this) ----------------------------------------
 
 export type CooldownMode = "smart" | "learned" | "estimate" | "off"
-export type CooldownSource = "hint-resetsAt" | "hint-message" | "daily" | "learned" | "estimate"
+export type CooldownSource = "hint-resetsAt" | "hint-message" | "daily" | "daily-utc" | "learned" | "estimate"
 
 export type CooldownEntry = {
   limitedAt: number
@@ -55,6 +55,8 @@ export type CooldownInputs = {
   gapHours?: number
   /** Learned window for this account (state.recovery[label].windowMs). */
   learnedWindowMs?: number
+  /** OpenCode free limits are daily ("today's free messages"); reset at 00:00 UTC. */
+  dailyUtc?: boolean
   now?: number
 }
 
@@ -104,7 +106,10 @@ export function computeCooldown(input: CooldownInputs): CooldownEntry {
   const fails = Math.max(0, Number(prev?.fails) || 0) + 1
   const probeFails = Math.max(0, Number(prev?.probeFails) || 0)
   const nextProbeFails = prev ? probeFails + 1 : 0
-  const base: CooldownEntry = { limitedAt: now, until: 0, fails, probeFails: nextProbeFails }
+  // Keep the first limit of the streak across late probes: a 13.8 h late 429 is still the same
+  // exhausted daily quota, not a new one. It resets only after a successful answer (entry deleted).
+  const streakStart = Math.max(0, Number(prev?.limitedAt) || 0) || now
+  const base: CooldownEntry = { limitedAt: streakStart, until: 0, fails, probeFails: nextProbeFails }
   const configuredMs = Math.max(0, Math.min(1440, Math.round(Number(input.cooldownMinutes) || 0))) * MINUTE
   const hint = input.hint !== undefined ? input.hint : parseResetHint(input.error ?? null, now)
   const hintUntil = hint && hint.until > now ? hint.until : 0
@@ -136,6 +141,22 @@ export function computeCooldown(input: CooldownInputs): CooldownEntry {
     return { ...prev, fails, ...gapPart }
   }
 
+  // Daily free quota: OpenCode Console resets meters at 00:00 UTC ("Resets at midnight UTC").
+  // First window: next midnight UTC. A failed midnight probe is retried at the rolling 24 h mark
+  // (original limit + 24 h), then quarantined for a day instead of probing every request.
+  if (mode === "smart" && input.dailyUtc && !(prev && prevUntil > 0)) {
+    const until = nextMidnightUtc(now)
+    if (until > now + 30 * MINUTE) return { ...base, until, source: "daily-utc", ...gapPart }
+  }
+  if (mode === "smart" && input.dailyUtc && prev?.source === "daily-utc" && prevUntil > 0 && prevUntil <= now) {
+    // First failed midnight probe: retry at the rolling 24 h mark (a limit at 05:36 UTC may be a
+    // rolling daily quota, not the UTC midnight reset). Second failure: quarantine for a day.
+    const floor = now + 10 * MINUTE
+    const candidate = Math.max(streakStart + DAY, floor)
+    const until = nextProbeFails >= 2 || candidate <= floor ? now + DAY : candidate
+    return { ...base, until, source: "daily-utc", ...gapPart }
+  }
+
   // 1) explicit hint from the gateway error / message
   if (mode !== "estimate" && hintUntil) {
     return {
@@ -150,10 +171,12 @@ export function computeCooldown(input: CooldownInputs): CooldownEntry {
     }
   }
 
-  // estimate mode: fixed configured estimate with failure backoff
+  // estimate mode: configured estimate with failure backoff, anchored to the previous window end
   if (mode === "estimate") {
     const ms = estimateBackoffMs(configuredMs, nextProbeFails)
-    return { ...base, until: ms > 0 ? now + ms : 0, source: "estimate", ...gapPart }
+    const baseUntil = prevUntil > 0 ? prevUntil : now
+    const until = ms > 0 ? Math.max(now + 2 * HOUR, baseUntil + ms) : 0
+    return { ...base, until, source: "estimate", ...gapPart }
   }
 
   // 2) daily reset time-of-day learned from a clock-only message
@@ -168,9 +191,12 @@ export function computeCooldown(input: CooldownInputs): CooldownEntry {
     return { ...base, until: now + clampRecoveryMs(Number(learned)), source: "learned", ...gapPart }
   }
 
-  // 4) configured default estimate (0 = don't track), escalating on repeated failures
+  // 4) configured default estimate (0 = don't track), escalating on repeated failures.
+  // Anchor to the previous window end so a late probe does not push the reset far into the future.
   const ms = estimateBackoffMs(configuredMs, nextProbeFails)
-  return { ...base, until: ms > 0 ? now + ms : 0, source: "estimate", ...gapPart }
+  const baseUntil = prevUntil > 0 ? prevUntil : now
+  const until = ms > 0 ? Math.max(now + 2 * HOUR, baseUntil + ms) : 0
+  return { ...base, until, source: "estimate", ...gapPart }
 }
 
 /** A hint is accepted only when it is in (now + 30 s, now + 48 h]. */
@@ -431,6 +457,14 @@ export function nextDailyOccurrence(dailyMin: number, now: number): number | nul
     t.setDate(t.getDate() + 1)
     until = localTime(t.getFullYear(), t.getMonth() + 1, t.getDate(), h, mi, 0)
   }
+  return until
+}
+
+/** Next 00:00 UTC. OpenCode Console meters use "midnight UTC"; the free daily quota follows it. */
+export function nextMidnightUtc(now: number): number {
+  const d = new Date(now)
+  let until = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + 1, 0, 0, 0, 0)
+  if (until <= now + RESET_HINT_MIN_AHEAD) until += DAY
   return until
 }
 

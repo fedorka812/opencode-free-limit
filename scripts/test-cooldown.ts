@@ -11,6 +11,7 @@ import {
   describeHint,
   learnedWindowMs,
   nextDailyOccurrence,
+  nextMidnightUtc,
   normalizeCooldownMode,
   RESET_HINT_MAX_AHEAD,
 } from "../cooldown.ts"
@@ -220,13 +221,49 @@ check("parseResetText plain", parseResetText("21:00", now) === at(31, 21))
   })
   check("repeat accepts a real resetsAt hint", c11hint.until === at(31, 23), c11hint)
 
-  // 8) after the estimated window expired, repeated failures back off: 8 h -> 16 h -> 24 h
-  const c12 = computeCooldown({ ...base, error: errPlain as any, prev: { limitedAt: now - 9 * H, until: now - H, fails: 1 } })
-  check("expired estimate backoff 16h", c12.until === now + 16 * H && c12.source === "estimate", c12)
+  // 8) after the estimated window expired, repeated failures back off: 8 h -> 16 h -> 24 h.
+  // The next window is anchored to the previous window end, so a late probe does not overshoot.
+  const c12 = computeCooldown({ ...base, error: errPlain as any, prev: { limitedAt: now - 9 * H, until: now - 5 * H, fails: 1 } })
+  check("expired estimate backoff anchored (11h left)", c12.until === now + 11 * H && c12.source === "estimate", c12)
   const c12b = computeCooldown({ ...base, error: errPlain as any, prev: { limitedAt: now - 9 * H, until: now - H, fails: 2, probeFails: 1 } })
-  check("expired estimate backoff 24h", c12b.until === now + 24 * H && c12b.source === "estimate", c12b)
+  check("expired estimate backoff 24h anchored", c12b.until === now + 23 * H && c12b.source === "estimate", c12b)
   const c12c = computeCooldown({ ...base, error: errPlain as any, prev: { limitedAt: now - 9 * H, until: now - H, fails: 90, probeFails: 90 } })
-  check("backoff capped at 24h", c12c.until === now + 24 * H, c12c)
+  check("backoff capped at 24h window", c12c.until === now + 23 * H, c12c)
+  const c12d = computeCooldown({ ...base, error: errPlain as any, prev: { limitedAt: now - 9 * H, until: now - 9 * H, fails: 3, probeFails: 3 } })
+  check("stale window floors at now+2h", c12d.until >= now + 2 * H, c12d)
+
+  // 9) daily free quota: first window is next midnight UTC; a failed midnight probe retries at
+  // the rolling 24 h mark (original limit + 24 h), then quarantines for a day.
+  const utcNoon = Date.UTC(2026, 11, 31, 12, 0, 0, 0)
+  check("nextMidnightUtc", nextMidnightUtc(utcNoon) === Date.UTC(2027, 0, 1, 0, 0, 0, 0), nextMidnightUtc(utcNoon))
+  const c13 = computeCooldown({ ...base, now: utcNoon, dailyUtc: true, error: errPlain as any })
+  check("daily-utc first window", c13.source === "daily-utc" && c13.until === Date.UTC(2027, 0, 1, 0, 0, 0, 0), c13)
+  const late = Date.UTC(2027, 0, 1, 17, 0, 0, 0)
+  const c14 = computeCooldown({
+    ...base,
+    now: late,
+    dailyUtc: true,
+    error: errPlain as any,
+    prev: { limitedAt: Date.UTC(2027, 0, 1, 3, 11, 0, 0), until: Date.UTC(2027, 0, 1, 11, 11, 0, 0), fails: 2, probeFails: 0, source: "daily-utc" },
+  })
+  check("daily-utc failed probe -> rolling 24h", c14.source === "daily-utc" && c14.until === Date.UTC(2027, 0, 2, 3, 11, 0, 0), c14)
+  const nearMark = Date.UTC(2027, 0, 2, 3, 0, 0, 0)
+  const c14b = computeCooldown({
+    ...base,
+    now: nearMark,
+    dailyUtc: true,
+    error: errPlain as any,
+    prev: { limitedAt: nearMark - (23 * H + 49 * 60000), until: nearMark - 60000, fails: 1, probeFails: 0, source: "daily-utc" },
+  })
+  check("daily-utc first failure retries at 24h mark", c14b.until === nearMark + 11 * 60000, c14b)
+  const c15 = computeCooldown({
+    ...base,
+    now: Date.UTC(2027, 0, 2, 4, 0, 0, 0),
+    dailyUtc: true,
+    error: errPlain as any,
+    prev: { limitedAt: Date.UTC(2027, 0, 1, 3, 11, 0, 0), until: Date.UTC(2027, 0, 2, 3, 11, 0, 0), fails: 3, probeFails: 2, source: "daily-utc" },
+  })
+  check("daily-utc second failure quarantines", c15.until === Date.UTC(2027, 0, 3, 4, 0, 0, 0), c15)
 
   // learnedWindowMs mapping
   check("learned 1h -> 2h", learnedWindowMs(1) === 2 * H)

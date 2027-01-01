@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img alt="version" src="https://img.shields.io/badge/version-2.7.0-orange">
+  <img alt="version" src="https://img.shields.io/badge/version-2.8.0-orange">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-green">
   <img alt="OpenCode Desktop" src="https://img.shields.io/badge/OpenCode-Desktop-6c5ce7">
   <img alt="plugin API" src="https://img.shields.io/badge/plugin%20API-1.22-blue">

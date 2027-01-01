@@ -171,6 +171,11 @@ function markAccountLimited(
     hint: ev.hint,
     gapHours: ev.gapHours,
     learnedWindowMs: st.recovery?.[label]?.windowMs,
+    // The plain OpenCode free-limit refusal means "today's free messages are used up";
+    // Console meters reset at 00:00 UTC, so use the daily-UTC window instead of 8 h.
+    dailyUtc:
+      /free-limit/i.test(String((ev.error as any)?.type ?? "")) ||
+      /FreeUsageLimit/i.test(String((ev.error as any)?.message ?? "")),
     now,
   })
   // Drop long-expired entries so the file does not grow forever, but keep recently expired ones:
@@ -2424,7 +2429,14 @@ export default Plugin.define({
                   const act = await activeAccount()
                   const entry = act?.label ? readState().cooldowns?.[act.label] : undefined
                   if (act?.label && entry) {
-                    // The account answered again: the time since its limit is a real recovery sample.
+                    // The account answered again. A daily-UTC cooldown is authoritative: do not
+                    // learn an 18 h window from a 20 h gap, or the next limit will open too early.
+                    if (entry.source === "daily-utc") {
+                      clearAccountCooldown(act.label)
+                      log("cooldown cleared on success (daily-utc; no learned window)", act.label)
+                      return
+                    }
+                    // The time since its limit is a real recovery sample.
                     // Turn it into the learned recovery window, then clear the cooldown.
                     const nowMs = Date.now()
                     // the retry burst after a limit may succeed within seconds (same-chat rotation of the

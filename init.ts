@@ -373,6 +373,7 @@ export default plugin.defineWindow((ctx) => {
       case "hint-message":
         return T("cooldownSource.hint")
       case "daily":
+      case "daily-utc":
         return T("cooldownSource.daily")
       case "learned":
         return T("cooldownSource.learned")
